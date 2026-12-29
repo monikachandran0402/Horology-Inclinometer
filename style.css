@@ -416,6 +416,115 @@ body {
   will-change: left;
 }
 
+.hud-target-marker {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 14px;
+  transform: translateX(-50%);
+  border-left: 1.5px solid rgba(243, 213, 148, 0.92);
+  border-right: 1.5px solid rgba(243, 213, 148, 0.92);
+  background: rgba(243, 213, 148, 0.14);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Escapement Pallet Switcher & Balance Charge Meter */
+.hud-pallet-section {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(208, 164, 88, 0.2);
+}
+
+.hud-pallet-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.hud-pallet-btn {
+  appearance: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(208, 164, 88, 0.28);
+  background: rgba(12, 14, 19, 0.72);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.63rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.hud-pallet-btn:hover {
+  border-color: var(--panel-border-strong);
+  color: var(--ivory);
+}
+
+.hud-pallet-btn.is-active {
+  color: var(--brass-light);
+  border-color: var(--brass-light);
+  background: rgba(199, 150, 70, 0.18);
+  box-shadow: 0 0 10px rgba(240, 207, 139, 0.22);
+}
+
+.hud-pallet-btn.is-required .hud-pallet-dot {
+  border-color: var(--amber);
+  box-shadow: 0 0 6px rgba(242, 169, 59, 0.75);
+}
+
+.hud-pallet-btn.is-active.is-required {
+  color: #bdf5dd;
+  border-color: var(--emerald);
+  background: rgba(87, 196, 154, 0.18);
+  box-shadow: 0 0 10px rgba(87, 196, 154, 0.28);
+}
+
+.hud-pallet-btn.is-active.is-required .hud-pallet-dot {
+  background: var(--emerald);
+  border-color: #d6ffe9;
+  box-shadow: 0 0 8px rgba(87, 196, 154, 0.85);
+}
+
+.hud-pallet-dot {
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  border: 1px solid rgba(208, 164, 88, 0.45);
+  background: rgba(40, 22, 28, 0.55);
+}
+
+.hud-pallet-btn.is-active .hud-pallet-dot {
+  background: var(--ruby);
+  border-color: #ff9cb5;
+  box-shadow: 0 0 6px var(--ruby-glow);
+}
+
+.hud-balance-meter {
+  margin-bottom: 0;
+}
+
+.hud-balance-track {
+  height: 7px;
+}
+
+.hud-balance-fill {
+  background: linear-gradient(90deg, #6e521e 0%, var(--amber) 55%, var(--emerald) 100%);
+  box-shadow: 0 0 8px rgba(87, 196, 154, 0.35);
+}
+
+.hud-balance-fill.is-locked {
+  background: linear-gradient(90deg, #27805e 0%, var(--emerald) 60%, #baf7de 100%);
+  box-shadow: 0 0 10px rgba(87, 196, 154, 0.65);
+}
+
 .hud-level-scale {
   display: flex;
   justify-content: space-between;
@@ -652,6 +761,40 @@ kbd {
 .pause-actions {
   display: flex;
   gap: 10px;
+}
+
+.overlay-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 18px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(8, 10, 14, 0.72);
+  border: 1px solid rgba(208, 164, 88, 0.28);
+}
+
+.overlay-stats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.overlay-stats span {
+  font-size: 0.62rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.overlay-stats strong {
+  font-family: var(--font-mono);
+  font-size: 1.05rem;
+  color: var(--brass-light);
+}
+
+.overlay-stats[hidden] {
+  display: none;
 }
 
 /* ==========================================================================

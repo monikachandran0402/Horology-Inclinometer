@@ -1,16 +1,16 @@
 /* ==========================================================================
-   G0741: Horology Inclinometer — Phase 3 Dual Plumb Bob Balancing Mechanic
+   G0741: Horology Inclinometer — Phase 4 Escapement Pallet Inclinometer Puzzle
    HTML5 Canvas · Pure CSS · Vanilla JavaScript (Zero External Engines)
    --------------------------------------------------------------------------
    Sections:
-     1. Configuration & Blueprints (CONFIG)
+     1. Configuration & Stage Blueprints (CONFIG)
      2. Custom Game State (GAME_STATE)
      3. Cached DOM References
-     4. Factories & Reset Lifecycle
+     4. Factories & Stage/Reset Lifecycle
      5. DPR-Aware Canvas Sizing & Coordinate Mapping
-     6. Input Controller (Keyboard + Mouse Drag & Move)
-     7. Sub-Stepped Physics, Plumb Bob Torque Balance & Solid Collisions
-     8. Procedural Pocket Watch, Plumb Bobs & Entity Renderer
+     6. Input Controller (Keyboard + Mouse Drag + Pallet Click)
+     7. Sub-Stepped Physics, Plumb Bob Torque, Escapement Load & Collisions
+     8. Procedural Pocket Watch, Indicator Arc, Pallets, Load & Entity Renderer
      9. Diffed HUD Synchronizer
     10. Main requestAnimationFrame Game Loop & Boot
    ========================================================================== */
@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 3,
+    PHASE: 4,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -87,6 +87,67 @@
       BALANCED_TOL_DEG: 2.5,
       ADJUSTING_TOL_DEG: 12.0,
     }),
+
+    // Phase 4 escapement pallet inclinometer puzzle parameters & stages
+    ESCAPEMENT: Object.freeze({
+      ARC_RADIUS: 104,
+      PALLET_BIAS_TORQUE: 0.14, // Pallet A = -0.14, Pallet B = +0.14
+      PALLET_HIT_RADIUS: 22,
+      PALLET_POSITIONS: Object.freeze({
+        left: Object.freeze({ x: -58, y: -38, label: "A", name: "Pallet A" }),
+        right: Object.freeze({ x: 58, y: -38, label: "B", name: "Pallet B" }),
+      }),
+      LOAD_RADIUS: 9.5,
+      LOAD_START_X: 74,
+      LOAD_DOCK_X: 74,
+      LOAD_DOCK_TOL: 16,
+      LOAD_EDGE_X: 98,
+      LOAD_GRAVITY_ACCEL: 270,
+      LOAD_DRAG: 0.44,
+      CHARGE_RATE: 1.15, // Balance meter fill speed when aligned
+      DECAY_RATE: 0.55,
+      STAGE_ADVANCE_DELAY: 1.15,
+      LOAD_RESPAWN_DELAY: 0.95,
+    }),
+
+    STAGES: Object.freeze([
+      {
+        stage: 1,
+        requiredAngleDeg: 8.0,
+        toleranceDeg: 3.5,
+        requiredPallet: "right",
+        startSide: "left",
+        initialLeftBob: -0.78,
+        initialRightBob: 0.46,
+      },
+      {
+        stage: 2,
+        requiredAngleDeg: -10.0,
+        toleranceDeg: 3.2,
+        requiredPallet: "left",
+        startSide: "right",
+        initialLeftBob: -0.46,
+        initialRightBob: 0.78,
+      },
+      {
+        stage: 3,
+        requiredAngleDeg: 14.0,
+        toleranceDeg: 3.0,
+        requiredPallet: "right",
+        startSide: "left",
+        initialLeftBob: -0.64,
+        initialRightBob: 0.58,
+      },
+      {
+        stage: 4,
+        requiredAngleDeg: -15.0,
+        toleranceDeg: 2.8,
+        requiredPallet: "left",
+        startSide: "right",
+        initialLeftBob: -0.5,
+        initialRightBob: 0.78,
+      },
+    ]),
 
     // Horological color palette
     PALETTE: Object.freeze({
@@ -223,6 +284,12 @@
     hudTargetAngle: document.getElementById("hudTargetAngle"),
     hudTiltStatus: document.getElementById("hudTiltStatus"),
     hudLevelBubble: document.getElementById("hudLevelBubble"),
+    hudTargetMarker: document.getElementById("hudTargetMarker"),
+    btnPalletLeft: document.getElementById("btnPalletLeft"),
+    btnPalletRight: document.getElementById("btnPalletRight"),
+    hudLoadState: document.getElementById("hudLoadState"),
+    hudBalanceMeterPct: document.getElementById("hudBalanceMeterPct"),
+    hudBalanceMeterBar: document.getElementById("hudBalanceMeterBar"),
     hudBobLeftCard: document.getElementById("hudBobLeftCard"),
     hudBobLeftPos: document.getElementById("hudBobLeftPos"),
     hudBobLeftFill: document.getElementById("hudBobLeftFill"),
@@ -239,6 +306,12 @@
     btnResume: document.getElementById("btnResume"),
     btnOverlayReset: document.getElementById("btnOverlayReset"),
     pauseOverlay: document.getElementById("pauseOverlay"),
+    overlayBadge: document.getElementById("overlayBadge"),
+    pauseTitle: document.getElementById("pauseTitle"),
+    overlayCopy: document.getElementById("overlayCopy"),
+    overlayStats: document.getElementById("overlayStats"),
+    overlayScore: document.getElementById("overlayScore"),
+    overlayTime: document.getElementById("overlayTime"),
   };
 
   // Cache previous HUD strings to avoid redundant DOM writes
@@ -259,11 +332,21 @@
     const platforms = buildPlatforms();
     const jewels = buildJewels();
     const plumbBobs = buildPlumbBobs();
+    const firstStage = CONFIG.STAGES[0];
+    plumbBobs[0].offset = firstStage.initialLeftBob;
+    plumbBobs[0].prevOffset = firstStage.initialLeftBob;
+    plumbBobs[1].offset = firstStage.initialRightBob;
+    plumbBobs[1].prevOffset = firstStage.initialRightBob;
+
+    const initialPallet = "left";
+    const initBias = initialPallet === "left" ? -CONFIG.ESCAPEMENT.PALLET_BIAS_TORQUE : CONFIG.ESCAPEMENT.PALLET_BIAS_TORQUE;
+    const initNetTorque = firstStage.initialLeftBob + firstStage.initialRightBob + initBias;
+    const initDeg = clamp(initNetTorque * CONFIG.PLUMB_BOBS.TORQUE_TO_DEG, -CONFIG.WATCH.MAX_TILT_DEG, CONFIG.WATCH.MAX_TILT_DEG);
 
     const state = {
       // Top-level lifecycle state
       phase: CONFIG.PHASE,
-      mode: "PLAYING", // 'READY' | 'PLAYING' | 'PAUSED' | 'COMPLETE'
+      mode: "PLAYING", // 'PLAYING' | 'PAUSED' | 'COMPLETE' | 'GAME_OVER'
       debug: false,
 
       // Timing & loop telemetry
@@ -274,6 +357,7 @@
 
       // Progression & scoring
       level: 1,
+      totalStages: CONFIG.STAGES.length,
       score: 0,
       lives: 3,
       maxLives: 3,
@@ -286,9 +370,10 @@
         centerX: 0,
         centerY: 0,
         radius: CONFIG.WATCH.DIAL_RADIUS,
-        tiltAngleDeg: -13.4,
+        tiltAngleDeg: initDeg,
         tiltVelocityDeg: 0,
-        targetAngleDeg: 0,
+        targetAngleDeg: firstStage.requiredAngleDeg,
+        targetToleranceDeg: firstStage.toleranceDeg,
         manualTiltActive: false,
         balancePhase: 0,
         secondHandAngle: 0,
@@ -296,13 +381,29 @@
         hourHandAngle: -2.15,
       },
 
+      // Escapement pallet mechanism state (two pallet positions)
+      escapement: {
+        activePallet: initialPallet, // 'left' (Pallet A) | 'right' (Pallet B)
+        requiredPallet: firstStage.requiredPallet,
+        forkAngle: -0.22, // smooth visual animation angle of anchor pallet fork
+        hoveredPallet: null,
+        angleAligned: false,
+        palletAligned: false,
+        meter: 0, // 0 .. 1 balance meter charge to open release latch
+        stageDelayTimer: 0,
+        respawnTimer: 0,
+      },
+
+      // Guided brass load rolling across the inclinometer beam
+      load: createLoadForStage(firstStage),
+
       // Dual plumb bob balance telemetry
       plumbBobs,
       balance: {
-        netTorque: CONFIG.PLUMB_BOBS.INITIAL_LEFT + CONFIG.PLUMB_BOBS.INITIAL_RIGHT,
+        netTorque: initNetTorque,
         playerTorque: 0,
-        equilibriumDeg: -13.4,
-        percent: 55,
+        equilibriumDeg: initDeg,
+        percent: 0,
         status: "UNBALANCED", // 'BALANCED' | 'ADJUSTING' | 'UNBALANCED'
         holdTime: 0,
         bonusTimer: 0,
@@ -374,9 +475,96 @@
     if (beam) {
       beam.angle = degToRad(clamp(state.watch.tiltAngleDeg * 0.62, -26, 26));
       syncPlumbBobGeometry(beam, state.plumbBobs);
+      syncLoadWorldCoords(beam, state.load);
     }
 
     return state;
+  }
+
+  function createLoadForStage(stageCfg) {
+    const startDir = stageCfg.startSide === "left" ? -1 : 1;
+    const dockDir = -startDir;
+    return {
+      state: "LOCKED", // 'LOCKED' | 'ROLLING' | 'DOCKED' | 'FALLING'
+      startSide: stageCfg.startSide,
+      startLocalX: startDir * CONFIG.ESCAPEMENT.LOAD_START_X,
+      dockLocalX: dockDir * CONFIG.ESCAPEMENT.LOAD_DOCK_X,
+      localX: startDir * CONFIG.ESCAPEMENT.LOAD_START_X,
+      localVel: 0,
+      radius: CONFIG.ESCAPEMENT.LOAD_RADIUS,
+      spinAngle: 0,
+      worldX: 0,
+      worldY: 0,
+      vx: 0,
+      vy: 0,
+      trail: [],
+    };
+  }
+
+  function syncLoadWorldCoords(beam, load) {
+    if (load.state === "FALLING") return;
+    const cos = Math.cos(beam.angle);
+    const sin = Math.sin(beam.angle);
+    const ly = -(beam.h * 0.5 + load.radius);
+    load.worldX = beam.x + load.localX * cos - ly * sin;
+    load.worldY = beam.y + load.localX * sin + ly * cos;
+  }
+
+  function loadStage(stageIndex) {
+    const stageCfg = CONFIG.STAGES[stageIndex];
+    if (!stageCfg) {
+      GAME_STATE.mode = "COMPLETE";
+      syncPauseOverlay();
+      syncHUD();
+      return;
+    }
+
+    GAME_STATE.level = stageCfg.stage;
+    GAME_STATE.watch.targetAngleDeg = stageCfg.requiredAngleDeg;
+    GAME_STATE.watch.targetToleranceDeg = stageCfg.toleranceDeg;
+    GAME_STATE.escapement.requiredPallet = stageCfg.requiredPallet;
+    GAME_STATE.escapement.activePallet = stageCfg.requiredPallet === "right" ? "left" : "right";
+    GAME_STATE.escapement.meter = 0;
+    GAME_STATE.escapement.stageDelayTimer = 0;
+    GAME_STATE.escapement.respawnTimer = 0;
+
+    GAME_STATE.plumbBobs[0].offset = stageCfg.initialLeftBob;
+    GAME_STATE.plumbBobs[0].prevOffset = stageCfg.initialLeftBob;
+    GAME_STATE.plumbBobs[1].offset = stageCfg.initialRightBob;
+    GAME_STATE.plumbBobs[1].prevOffset = stageCfg.initialRightBob;
+
+    GAME_STATE.load = createLoadForStage(stageCfg);
+    const beam = GAME_STATE.platforms.find((pl) => pl.id === "inclinometer_beam");
+    if (beam) {
+      syncPlumbBobGeometry(beam, GAME_STATE.plumbBobs);
+      syncLoadWorldCoords(beam, GAME_STATE.load);
+    }
+    clearHudCache();
+  }
+
+  function setActivePallet(side) {
+    if (side !== "left" && side !== "right") return;
+    if (GAME_STATE.mode !== "PLAYING") return;
+    if (GAME_STATE.escapement.activePallet !== side) {
+      GAME_STATE.escapement.activePallet = side;
+      const pPos = CONFIG.ESCAPEMENT.PALLET_POSITIONS[side];
+      spawnSparkBurst(pPos.x, pPos.y, CONFIG.PALETTE.rubyBright, 6);
+    }
+  }
+
+  function togglePallet() {
+    setActivePallet(GAME_STATE.escapement.activePallet === "left" ? "right" : "left");
+  }
+
+  function releaseLoad() {
+    if (GAME_STATE.mode !== "PLAYING") return;
+    const load = GAME_STATE.load;
+    if (load.state === "LOCKED") {
+      load.state = "ROLLING";
+      load.localVel = 0;
+      load.trail = [];
+      spawnSparkBurst(load.worldX, load.worldY, CONFIG.PALETTE.amber, 10);
+    }
   }
 
   function buildPlumbBobs() {
@@ -741,6 +929,7 @@
   }
 
   function togglePause(forceState) {
+    if (GAME_STATE.mode === "COMPLETE" || GAME_STATE.mode === "GAME_OVER") return;
     if (typeof forceState === "boolean") {
       GAME_STATE.mode = forceState ? "PAUSED" : "PLAYING";
     } else {
@@ -781,11 +970,20 @@
     if (!DOM.canvas.style) return;
     if (GAME_STATE.input.draggingBobId) {
       DOM.canvas.style.cursor = "grabbing";
-    } else if (GAME_STATE.plumbBobs.some((b) => b.hovered)) {
-      DOM.canvas.style.cursor = "grab";
+    } else if (GAME_STATE.escapement.hoveredPallet || GAME_STATE.plumbBobs.some((b) => b.hovered)) {
+      DOM.canvas.style.cursor = "pointer";
+      if (!GAME_STATE.escapement.hoveredPallet) DOM.canvas.style.cursor = "grab";
     } else {
       DOM.canvas.style.cursor = "crosshair";
     }
+  }
+
+  function hitTestPallet(worldX, worldY) {
+    const positions = CONFIG.ESCAPEMENT.PALLET_POSITIONS;
+    const hitR = CONFIG.ESCAPEMENT.PALLET_HIT_RADIUS;
+    if (Math.hypot(worldX - positions.left.x, worldY - positions.left.y) <= hitR) return "left";
+    if (Math.hypot(worldX - positions.right.x, worldY - positions.right.y) <= hitR) return "right";
+    return null;
   }
 
   function hitTestPlumbBob(worldX, worldY) {
@@ -819,9 +1017,37 @@
   }
 
   function syncPauseOverlay() {
-    const isPaused = GAME_STATE.mode === "PAUSED";
-    DOM.pauseOverlay.hidden = !isPaused;
-    DOM.btnPause.textContent = isPaused ? "Resume" : "Pause";
+    const mode = GAME_STATE.mode;
+    const show = mode === "PAUSED" || mode === "COMPLETE" || mode === "GAME_OVER";
+    DOM.pauseOverlay.hidden = !show;
+    DOM.btnPause.textContent = mode === "PAUSED" ? "Resume" : "Pause";
+
+    if (mode === "COMPLETE") {
+      DOM.overlayBadge.textContent = "ALL STAGES CALIBRATED";
+      DOM.pauseTitle.textContent = "Watch Synchronized";
+      DOM.overlayCopy.textContent = "Every escapement pallet angle was held and every load docked safely.";
+      DOM.overlayStats.hidden = false;
+      DOM.overlayScore.textContent = String(GAME_STATE.score).padStart(5, "0");
+      DOM.overlayTime.textContent = formatChrono(GAME_STATE.elapsedTime);
+      DOM.btnResume.hidden = true;
+      DOM.btnOverlayReset.textContent = "Play Again";
+    } else if (mode === "GAME_OVER") {
+      DOM.overlayBadge.textContent = "ESCAPEMENTS DEPLETED";
+      DOM.pauseTitle.textContent = "Calibration Lost";
+      DOM.overlayCopy.textContent = "All three escapement jewels were lost. Reset the watch to try again.";
+      DOM.overlayStats.hidden = false;
+      DOM.overlayScore.textContent = String(GAME_STATE.score).padStart(5, "0");
+      DOM.overlayTime.textContent = formatChrono(GAME_STATE.elapsedTime);
+      DOM.btnResume.hidden = true;
+      DOM.btnOverlayReset.textContent = "Retry Watch";
+    } else {
+      DOM.overlayBadge.textContent = "ESCAPEMENT HALTED";
+      DOM.pauseTitle.textContent = "Paused";
+      DOM.overlayCopy.textContent = "The balance wheel is arrested. Resume to continue simulation.";
+      DOM.overlayStats.hidden = true;
+      DOM.btnResume.hidden = false;
+      DOM.btnOverlayReset.textContent = "Reset Watch";
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -870,7 +1096,8 @@
       code === "ArrowRight" ||
       code === "ArrowUp" ||
       code === "ArrowDown" ||
-      code === "Space"
+      code === "Space" ||
+      code === "Tab"
     ) {
       event.preventDefault();
     }
@@ -892,7 +1119,17 @@
       return;
     }
 
-    if (GAME_STATE.mode === "PAUSED") return;
+    if (GAME_STATE.mode !== "PLAYING") return;
+
+    if (code === "KeyF" || code === "Tab") {
+      if (!event.repeat) togglePallet();
+      return;
+    }
+
+    if (code === "KeyG" || code === "Enter") {
+      if (!event.repeat) releaseLoad();
+      return;
+    }
 
     if (code === "ArrowLeft" || code === "KeyA") GAME_STATE.input.left = true;
     if (code === "ArrowRight" || code === "KeyD") GAME_STATE.input.right = true;
@@ -945,7 +1182,14 @@
 
     if (event.button !== 0 && event.pointerType === "mouse") return;
 
-    // Prioritize direct plumb bob drag-and-drop before player movement steering
+    // 1. Clicking either escapement pallet stone toggles that pallet position
+    const hitPalletId = hitTestPallet(pos.x, pos.y);
+    if (hitPalletId) {
+      setActivePallet(hitPalletId);
+      return;
+    }
+
+    // 2. Prioritize direct plumb bob drag-and-drop before player movement steering
     const hitBobId = hitTestPlumbBob(pos.x, pos.y);
     if (hitBobId) {
       GAME_STATE.input.draggingBobId = hitBobId;
@@ -999,8 +1243,9 @@
       return;
     }
 
-    // Update hover highlight for both plumb bobs
-    const hoverId = hitTestPlumbBob(pos.x, pos.y);
+    // Update hover highlight for both escapement pallets & plumb bobs
+    GAME_STATE.escapement.hoveredPallet = hitTestPallet(pos.x, pos.y);
+    const hoverId = GAME_STATE.escapement.hoveredPallet ? null : hitTestPlumbBob(pos.x, pos.y);
     for (let i = 0; i < GAME_STATE.plumbBobs.length; i++) {
       GAME_STATE.plumbBobs[i].hovered = GAME_STATE.plumbBobs[i].id === hoverId;
     }
@@ -1067,6 +1312,8 @@
     DOM.btnResume.addEventListener("click", () => togglePause(false));
     DOM.btnReset.addEventListener("click", () => resetGame());
     DOM.btnOverlayReset.addEventListener("click", () => resetGame());
+    DOM.btnPalletLeft.addEventListener("click", () => setActivePallet("left"));
+    DOM.btnPalletRight.addEventListener("click", () => setActivePallet("right"));
   }
 
   /* ------------------------------------------------------------------------
@@ -1074,7 +1321,7 @@
      ------------------------------------------------------------------------ */
   function update(dt) {
     GAME_STATE.deltaTime = dt;
-    if (GAME_STATE.mode === "PAUSED") return;
+    if (GAME_STATE.mode !== "PLAYING") return;
 
     GAME_STATE.elapsedTime += dt;
     GAME_STATE.frameCount += 1;
@@ -1120,20 +1367,30 @@
       }
     }
 
-    // 4. Compute real torque equilibrium from both plumb bobs + player weight on beam
+    // 4. Compute real torque equilibrium from plumb bobs + active escapement pallet + player weight
     const p = GAME_STATE.player;
+    const esc = GAME_STATE.escapement;
     let playerTorque = 0;
     if (p.grounded && p.standingPlatformId === "inclinometer_beam") {
       playerTorque = clamp(p.x / cfg.RAIL_HALF_W, -1, 1) * cfg.PLAYER_TORQUE_FACTOR;
     }
 
+    const palletBias =
+      esc.activePallet === "left"
+        ? -CONFIG.ESCAPEMENT.PALLET_BIAS_TORQUE
+        : CONFIG.ESCAPEMENT.PALLET_BIAS_TORQUE;
+
     const bobTorque = bobL.offset * bobL.mass + bobR.offset * bobR.mass;
-    const netTorque = bobTorque + playerTorque;
+    const netTorque = bobTorque + palletBias + playerTorque;
     const swayDeg =
       Math.sin(GAME_STATE.elapsedTime * CONFIG.WATCH.IDLE_SWAY_SPEED) *
       CONFIG.WATCH.IDLE_SWAY_DEG *
-      0.6;
+      0.45;
     const eqDeg = clamp(netTorque * cfg.TORQUE_TO_DEG + swayDeg, -CONFIG.WATCH.MAX_TILT_DEG, CONFIG.WATCH.MAX_TILT_DEG);
+
+    // Animate escapement anchor fork rocking smoothly to active pallet position
+    const targetFork = esc.activePallet === "left" ? -0.22 : 0.22;
+    esc.forkAngle += (targetFork - esc.forkAngle) * Math.min(1, dt * 11);
 
     // 5. Weighted spring-damper rotation for authentic brass inclinometer feel
     const prevAngleDeg = watch.tiltAngleDeg;
@@ -1175,39 +1432,171 @@
       syncPlumbBobGeometry(beam, GAME_STATE.plumbBobs);
     }
 
-    // 7. Compute live balance telemetry & reward holding equilibrium
+    // 7. Compute live balance telemetry vs. required stage angle & pallet position
     const diffDeg = Math.abs(watch.tiltAngleDeg - watch.targetAngleDeg);
+    const tol = watch.targetToleranceDeg || cfg.BALANCED_TOL_DEG;
+    esc.angleAligned = diffDeg <= tol;
+    esc.palletAligned = esc.activePallet === esc.requiredPallet;
+
     const bal = GAME_STATE.balance;
     bal.netTorque = netTorque;
     bal.playerTorque = playerTorque;
     bal.equilibriumDeg = eqDeg;
     bal.percent = Math.round(clamp(100 - (diffDeg / 30) * 100, 0, 100));
 
-    if (diffDeg <= cfg.BALANCED_TOL_DEG) {
+    if (esc.angleAligned && esc.palletAligned) {
       bal.status = "BALANCED";
       bal.holdTime += dt;
       bal.bonusTimer += dt;
-      if (bal.bonusTimer >= 1.25) {
-        bal.bonusTimer -= 1.25;
-        GAME_STATE.score += 50;
-        spawnSparkBurst(0, 2, CONFIG.PALETTE.emerald, 6);
+      if (GAME_STATE.load.state === "LOCKED") {
+        esc.meter = Math.min(1, esc.meter + CONFIG.ESCAPEMENT.CHARGE_RATE * dt);
+        if (esc.meter >= 1) {
+          releaseLoad();
+        }
       }
-    } else if (diffDeg <= cfg.ADJUSTING_TOL_DEG) {
+      if (bal.bonusTimer >= 1.5) {
+        bal.bonusTimer -= 1.5;
+        GAME_STATE.score += 25;
+        spawnSparkBurst(0, 2, CONFIG.PALETTE.emerald, 4);
+      }
+    } else if (diffDeg <= cfg.ADJUSTING_TOL_DEG || esc.angleAligned) {
       bal.status = "ADJUSTING";
       bal.holdTime = 0;
       bal.bonusTimer = 0;
+      if (GAME_STATE.load.state === "LOCKED") {
+        esc.meter = Math.max(0, esc.meter - CONFIG.ESCAPEMENT.DECAY_RATE * 0.65 * dt);
+      }
     } else {
       bal.status = "UNBALANCED";
       bal.holdTime = 0;
       bal.bonusTimer = 0;
+      if (GAME_STATE.load.state === "LOCKED") {
+        esc.meter = Math.max(0, esc.meter - CONFIG.ESCAPEMENT.DECAY_RATE * dt);
+      }
     }
 
-    // Mainspring integrity slowly dips when heavily tilted and recovers when balanced
+    // 8. Update the guided brass load rolling across the inclinometer beam
+    if (beam) {
+      updateEscapementLoad(dt, beam);
+    }
+
+    // Mainspring integrity slowly dips when heavily tilted and recovers when aligned
     const absTilt = Math.abs(watch.tiltAngleDeg);
-    if (absTilt > 24) {
-      GAME_STATE.integrity = Math.max(12, GAME_STATE.integrity - (absTilt - 24) * 0.45 * dt);
+    if (absTilt > 28) {
+      GAME_STATE.integrity = Math.max(12, GAME_STATE.integrity - (absTilt - 28) * 0.45 * dt);
     } else {
       GAME_STATE.integrity = Math.min(100, GAME_STATE.integrity + 8 * dt);
+    }
+  }
+
+  function updateEscapementLoad(dt, beam) {
+    const load = GAME_STATE.load;
+    const esc = GAME_STATE.escapement;
+    const eCfg = CONFIG.ESCAPEMENT;
+
+    if (load.state === "LOCKED") {
+      load.localX = load.startLocalX;
+      load.localVel = 0;
+      syncLoadWorldCoords(beam, load);
+      return;
+    }
+
+    if (load.state === "ROLLING") {
+      // Physical rolling acceleration along the tilted beam surface
+      const accel = Math.sin(beam.angle) * eCfg.LOAD_GRAVITY_ACCEL;
+      load.localVel += accel * dt;
+      load.localVel *= Math.max(0, 1 - eCfg.LOAD_DRAG * dt);
+      load.localX += load.localVel * dt;
+      load.spinAngle += (load.localVel / load.radius) * dt;
+
+      // Gentle player-automaton nudge if standing right beside the load
+      const p = GAME_STATE.player;
+      if (p.grounded && p.standingPlatformId === "inclinometer_beam") {
+        const dx = load.worldX - p.x;
+        const dy = load.worldY - (p.y - 16);
+        if (Math.hypot(dx, dy) < 22 && Math.abs(p.vx) > 20) {
+          load.localVel += Math.sign(p.vx) * 65 * dt;
+        }
+      }
+
+      syncLoadWorldCoords(beam, load);
+
+      // Motion trail puff
+      load.trail.push({ x: load.worldX, y: load.worldY, alpha: 0.72 });
+      if (load.trail.length > 14) load.trail.shift();
+      for (let i = 0; i < load.trail.length; i++) {
+        load.trail[i].alpha = Math.max(0, load.trail[i].alpha - dt * 1.9);
+      }
+
+      // Check successful arrival inside the target dock cradle
+      if (Math.abs(load.localX - load.dockLocalX) <= eCfg.LOAD_DOCK_TOL) {
+        load.state = "DOCKED";
+        load.localX = load.dockLocalX;
+        load.localVel = 0;
+        syncLoadWorldCoords(beam, load);
+        esc.meter = 1;
+        esc.stageDelayTimer = eCfg.STAGE_ADVANCE_DELAY;
+        const bonus = 500 * GAME_STATE.level + Math.round(GAME_STATE.balance.percent * 2);
+        GAME_STATE.score += bonus;
+        spawnSparkBurst(load.worldX, load.worldY, CONFIG.PALETTE.emerald, 18);
+        spawnSparkBurst(load.worldX, load.worldY, CONFIG.PALETTE.brassBright, 12);
+        return;
+      }
+
+      // Check if load rolled off either edge of the beam
+      if (Math.abs(load.localX) > eCfg.LOAD_EDGE_X) {
+        load.state = "FALLING";
+        const cos = Math.cos(beam.angle);
+        const sin = Math.sin(beam.angle);
+        load.vx = load.localVel * cos;
+        load.vy = load.localVel * sin;
+        spawnSparkBurst(load.worldX, load.worldY, CONFIG.PALETTE.rubyBright, 10);
+      }
+      return;
+    }
+
+    if (load.state === "DOCKED") {
+      syncLoadWorldCoords(beam, load);
+      esc.stageDelayTimer -= dt;
+      if (esc.stageDelayTimer <= 0) {
+        loadStage(GAME_STATE.level); // level is 1-based -> next 0-based index
+      }
+      return;
+    }
+
+    if (load.state === "FALLING") {
+      load.vy += 860 * dt;
+      load.worldX += load.vx * dt;
+      load.worldY += load.vy * dt;
+      load.spinAngle += (load.vx / load.radius) * dt;
+
+      if (load.worldY >= CONFIG.WATCH.FLOOR_Y - load.radius) {
+        load.worldY = CONFIG.WATCH.FLOOR_Y - load.radius;
+        if (esc.respawnTimer <= 0) {
+          esc.respawnTimer = eCfg.LOAD_RESPAWN_DELAY;
+          GAME_STATE.lives = Math.max(0, GAME_STATE.lives - 1);
+          GAME_STATE.integrity = Math.max(15, GAME_STATE.integrity - 18);
+          spawnSparkBurst(load.worldX, load.worldY, CONFIG.PALETTE.rubyBright, 14);
+        }
+        load.vx *= 0.86;
+        load.vy = -Math.abs(load.vy) * 0.25;
+      }
+
+      if (esc.respawnTimer > 0) {
+        esc.respawnTimer -= dt;
+        if (esc.respawnTimer <= 0) {
+          if (GAME_STATE.lives <= 0) {
+            GAME_STATE.mode = "GAME_OVER";
+            syncPauseOverlay();
+            syncHUD();
+          } else {
+            const stageCfg = CONFIG.STAGES[GAME_STATE.level - 1];
+            GAME_STATE.load = createLoadForStage(stageCfg);
+            esc.meter = 0;
+            syncLoadWorldCoords(beam, GAME_STATE.load);
+          }
+        }
+      }
     }
   }
 
@@ -1715,8 +2104,14 @@
     // Solid lower chassis deck (floor boundary at bottom of watch chamber)
     drawLowerChassisDeck(ctx);
 
+    // Escapement pallet inclinometer arc, rotating indicator & two pallet stones
+    drawEscapementMechanism(ctx);
+
     // Playable platforms
     drawPlatforms(ctx);
+
+    // Guided brass load, launch cup & target dock on the inclinometer beam
+    drawGuidedLoad(ctx);
 
     // Dual movable plumb bobs suspended from the central inclinometer beam
     drawPlumbBobs(ctx);
@@ -2793,6 +3188,297 @@
     ctx.restore();
   }
 
+  function drawEscapementMechanism(ctx) {
+    const beam = GAME_STATE.platforms.find((pl) => pl.id === "inclinometer_beam");
+    const cx = beam ? beam.x : 0;
+    const cy = beam ? beam.y : 2;
+    const eCfg = CONFIG.ESCAPEMENT;
+    const esc = GAME_STATE.escapement;
+    const R = eCfg.ARC_RADIUS;
+    const reqDeg = GAME_STATE.watch.targetAngleDeg;
+    const tolDeg = GAME_STATE.watch.targetToleranceDeg || 3.5;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    // 1. Engraved brass upper semi-arc plate (-40° .. +40°)
+    const arcStart = degToRad(-90 - 40);
+    const arcEnd = degToRad(-90 + 40);
+    ctx.strokeStyle = "rgba(18, 22, 30, 0.78)";
+    ctx.lineWidth = 22;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(0, 0, R, arcStart, arcEnd);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(232, 194, 114, 0.55)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, R + 10, arcStart, arcEnd);
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(232, 194, 114, 0.32)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, R - 10, arcStart, arcEnd);
+    ctx.stroke();
+
+    // 2. Highlighted required target angle zone along the arc
+    const tStart = degToRad(-90 + clamp(reqDeg - tolDeg, -39, 39));
+    const tEnd = degToRad(-90 + clamp(reqDeg + tolDeg, -39, 39));
+    ctx.strokeStyle = esc.angleAligned ? "rgba(87, 196, 154, 0.75)" : "rgba(242, 169, 59, 0.58)";
+    ctx.lineWidth = 13;
+    ctx.lineCap = "butt";
+    ctx.beginPath();
+    ctx.arc(0, 0, R, tStart, tEnd);
+    ctx.stroke();
+
+    // 3. Degree ticks (-35° .. +35°)
+    ctx.font = '600 8px "Consolas", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (let d = -35; d <= 35; d += 5) {
+      const a = degToRad(-90 + d);
+      const isMajor = d % 15 === 0 || d === 0;
+      const rIn = R - (isMajor ? 9 : 5);
+      const rOut = R + (isMajor ? 9 : 5);
+      ctx.strokeStyle = d === 0 ? "rgba(255, 245, 214, 0.9)" : isMajor ? "rgba(243, 213, 148, 0.75)" : "rgba(208, 164, 88, 0.35)";
+      ctx.lineWidth = isMajor ? 1.5 : 0.9;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * rIn, Math.sin(a) * rIn);
+      ctx.lineTo(Math.cos(a) * rOut, Math.sin(a) * rOut);
+      ctx.stroke();
+
+      if (d === -30 || d === -15 || d === 0 || d === 15 || d === 30) {
+        const lx = Math.cos(a) * (R + 20);
+        const ly = Math.sin(a) * (R + 20);
+        ctx.fillStyle = "rgba(232, 204, 142, 0.72)";
+        ctx.fillText(`${d > 0 ? "+" : ""}${d}°`, lx, ly);
+      }
+    }
+
+    // 4. Rocking brass anchor pallet fork linking both pallet stones
+    ctx.save();
+    ctx.translate(0, -14);
+    ctx.rotate(esc.forkAngle);
+    ctx.strokeStyle = "#c89644";
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(-48, -22);
+    ctx.quadraticCurveTo(0, -4, 48, -22);
+    ctx.stroke();
+    ctx.strokeStyle = "#f4d898";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-44, -21);
+    ctx.quadraticCurveTo(0, -5, 44, -21);
+    ctx.stroke();
+    ctx.restore();
+
+    // 5. Rotating mechanical indicator needle pointing to live tilt angle
+    const indicatorAngle = degToRad(clamp(GAME_STATE.watch.tiltAngleDeg, -40, 40));
+    ctx.save();
+    ctx.rotate(indicatorAngle);
+    const needleColor = esc.angleAligned ? "#57c49a" : "#f3d594";
+
+    ctx.shadowColor = esc.angleAligned ? "rgba(87, 196, 154, 0.75)" : "rgba(0, 0, 0, 0.65)";
+    ctx.shadowBlur = esc.angleAligned ? 12 : 6;
+    ctx.fillStyle = needleColor;
+    ctx.beginPath();
+    ctx.moveTo(0, -(R + 5));
+    ctx.lineTo(4.2, -24);
+    ctx.lineTo(0, 14);
+    ctx.lineTo(-4.2, -24);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.strokeStyle = "#2b1b08";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+
+    // 6. Two interactive Ruby Pallet Positions (Pallet A left, Pallet B right)
+    const sides = ["left", "right"];
+    for (let i = 0; i < sides.length; i++) {
+      const side = sides[i];
+      const pos = eCfg.PALLET_POSITIONS[side];
+      const isActive = esc.activePallet === side;
+      const isRequired = esc.requiredPallet === side;
+      const isHovered = esc.hoveredPallet === side;
+
+      ctx.save();
+      ctx.translate(pos.x - cx, pos.y - cy);
+
+      if (isHovered || (isActive && isRequired)) {
+        ctx.strokeStyle = isActive && isRequired ? "rgba(87, 196, 154, 0.85)" : "rgba(243, 213, 148, 0.85)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, 15.5, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (isRequired) {
+        const pulse = 0.5 + Math.sin(GAME_STATE.elapsedTime * 5) * 0.35;
+        ctx.strokeStyle = `rgba(242, 169, 59, ${pulse})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, 15, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Machined brass pallet housing bezel
+      ctx.fillStyle = isActive ? "#4c3515" : "#221d17";
+      ctx.beginPath();
+      ctx.arc(0, 0, 11.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = isActive ? (isRequired ? "#57c49a" : "#f3d594") : "rgba(208, 164, 88, 0.45)";
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      // Angled ruby pallet stone
+      ctx.save();
+      ctx.rotate(side === "left" ? -0.45 : 0.45);
+      ctx.fillStyle = isActive
+        ? isRequired
+          ? "#57c49a"
+          : "#e63b69"
+        : "#682638";
+      ctx.fillRect(-4.5, -6, 9, 12);
+      ctx.strokeStyle = isActive ? "#fff2f6" : "rgba(255, 190, 208, 0.3)";
+      ctx.lineWidth = 0.9;
+      ctx.strokeRect(-4.5, -6, 9, 12);
+      ctx.restore();
+
+      // Compact A / B engraved pallet label
+      ctx.fillStyle = isActive ? "#fff8e8" : "rgba(232, 206, 152, 0.72)";
+      ctx.font = '700 8px "Consolas", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(pos.label, 0, -19);
+
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawGuidedLoad(ctx) {
+    const beam = GAME_STATE.platforms.find((pl) => pl.id === "inclinometer_beam");
+    const load = GAME_STATE.load;
+    if (!beam || !load) return;
+
+    const hh = beam.h * 0.5;
+
+    // 1. Draw launch cup & emerald target dock cradle mounted on beam top edge
+    ctx.save();
+    ctx.translate(beam.x, beam.y);
+    ctx.rotate(beam.angle);
+
+    // Start release cup
+    ctx.save();
+    ctx.translate(load.startLocalX, -hh);
+    ctx.strokeStyle = load.state === "LOCKED" ? "#f2a93b" : "rgba(242, 169, 59, 0.4)";
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, -load.radius, load.radius + 3.5, Math.PI * 0.15, Math.PI * 0.85);
+    ctx.stroke();
+
+    // Small brass latch bar while locked
+    if (load.state === "LOCKED") {
+      const gateDir = load.dockLocalX > load.startLocalX ? 1 : -1;
+      ctx.fillStyle = "#f2a93b";
+      ctx.fillRect(gateDir * (load.radius + 1), -17, gateDir * 3.5, 16);
+    }
+    ctx.restore();
+
+    // Destination target dock cradle
+    const dockPulse = 0.65 + Math.sin(GAME_STATE.elapsedTime * 4.5) * 0.3;
+    ctx.save();
+    ctx.translate(load.dockLocalX, -hh);
+    ctx.fillStyle = `rgba(87, 196, 154, ${load.state === "DOCKED" ? 0.55 : 0.22 * dockPulse})`;
+    ctx.beginPath();
+    ctx.arc(0, -load.radius, load.radius + 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = `rgba(87, 196, 154, ${load.state === "DOCKED" ? 1 : 0.72 * dockPulse})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, -load.radius, load.radius + 3.5, Math.PI * 0.12, Math.PI * 0.88);
+    ctx.stroke();
+
+    // Tiny emerald downward dock chevron
+    ctx.strokeStyle = `rgba(166, 250, 216, ${dockPulse})`;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-6, -28);
+    ctx.lineTo(0, -22);
+    ctx.lineTo(6, -28);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+
+    // 2. Soft amber rolling motion trail
+    if (load.state === "ROLLING" && load.trail.length > 0) {
+      ctx.save();
+      for (let i = 0; i < load.trail.length; i++) {
+        const pt = load.trail[i];
+        ctx.fillStyle = `rgba(246, 204, 118, ${pt.alpha * 0.38})`;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, load.radius * (0.38 + (i / load.trail.length) * 0.48), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 3. Gleaming golden chronometer sphere load
+    ctx.save();
+    ctx.translate(load.worldX, load.worldY);
+
+    ctx.shadowColor = load.state === "DOCKED" ? "rgba(87, 196, 154, 0.75)" : "rgba(0, 0, 0, 0.6)";
+    ctx.shadowBlur = load.state === "DOCKED" ? 14 : 8;
+    ctx.shadowOffsetY = 3;
+
+    const ballGrad = ctx.createRadialGradient(-3, -3, 1.5, 0, 0, load.radius);
+    if (load.state === "DOCKED") {
+      ballGrad.addColorStop(0, "#e8fff5");
+      ballGrad.addColorStop(0.5, "#57c49a");
+      ballGrad.addColorStop(1, "#1e6148");
+    } else if (load.state === "FALLING") {
+      ballGrad.addColorStop(0, "#ffc2d1");
+      ballGrad.addColorStop(0.5, "#e63b69");
+      ballGrad.addColorStop(1, "#661229");
+    } else {
+      ballGrad.addColorStop(0, "#fff6d6");
+      ballGrad.addColorStop(0.45, "#f0b94b");
+      ballGrad.addColorStop(0.85, "#9c681c");
+      ballGrad.addColorStop(1, "#472c08");
+    }
+
+    ctx.fillStyle = ballGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, load.radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.shadowColor = "transparent";
+    ctx.strokeStyle = "#2c1b07";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Rotating engraved meridian line so rolling reads crisply
+    ctx.rotate(load.spinAngle);
+    ctx.strokeStyle = "rgba(255, 248, 224, 0.55)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-load.radius + 2, 0);
+    ctx.lineTo(load.radius - 2, 0);
+    ctx.stroke();
+    ctx.fillStyle = "#2b1b08";
+    ctx.beginPath();
+    ctx.arc(0, 0, 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
   function drawPlumbBobs(ctx) {
     const beam = GAME_STATE.platforms.find((pl) => pl.id === "inclinometer_beam");
     if (!beam) return;
@@ -3185,7 +3871,11 @@
       DOM.hudJewels,
       `${GAME_STATE.jewelsCollected} / ${GAME_STATE.jewelsTotal}`
     );
-    setTextIfChanged("level", DOM.hudLevel, String(GAME_STATE.level).padStart(2, "0"));
+    setTextIfChanged(
+      "level",
+      DOM.hudLevel,
+      `${String(GAME_STATE.level).padStart(2, "0")}/${String(GAME_STATE.totalStages).padStart(2, "0")}`
+    );
     setTextIfChanged("time", DOM.hudTime, formatChrono(GAME_STATE.elapsedTime));
 
     // Lives / escapement jewel pips
@@ -3207,14 +3897,18 @@
       DOM.hudIntegrityBar.classList.toggle("is-critical", integrityInt < 30);
     }
 
-    // Inclinometer angle & spirit level bubble position
+    // Inclinometer angle, required target marker & spirit level bubble position
     const angle = GAME_STATE.watch.tiltAngleDeg;
+    const reqAngle = GAME_STATE.watch.targetAngleDeg;
     setTextIfChanged("angle", DOM.hudAngle, formatSignedAngle(angle));
-    setTextIfChanged(
-      "targetAngle",
-      DOM.hudTargetAngle,
-      `${GAME_STATE.watch.targetAngleDeg.toFixed(1)}°`
-    );
+    setTextIfChanged("targetAngle", DOM.hudTargetAngle, formatSignedAngle(reqAngle));
+
+    const targetPct = 50 + (reqAngle / CONFIG.WATCH.MAX_TILT_DEG) * 44;
+    const targetStr = `${targetPct.toFixed(2)}%`;
+    if (HUD_CACHE.targetMarker !== targetStr) {
+      HUD_CACHE.targetMarker = targetStr;
+      DOM.hudTargetMarker.style.left = targetStr;
+    }
 
     const bubblePercent = 50 + (angle / CONFIG.WATCH.MAX_TILT_DEG) * 44;
     const bubbleStr = `${bubblePercent.toFixed(2)}%`;
@@ -3222,6 +3916,25 @@
       HUD_CACHE.bubble = bubbleStr;
       DOM.hudLevelBubble.style.left = bubbleStr;
     }
+
+    // Two escapement pallet buttons & Balance Charge Meter
+    const esc = GAME_STATE.escapement;
+    if (HUD_CACHE.palletState !== `${esc.activePallet}:${esc.requiredPallet}`) {
+      HUD_CACHE.palletState = `${esc.activePallet}:${esc.requiredPallet}`;
+      DOM.btnPalletLeft.classList.toggle("is-active", esc.activePallet === "left");
+      DOM.btnPalletLeft.classList.toggle("is-required", esc.requiredPallet === "left");
+      DOM.btnPalletRight.classList.toggle("is-active", esc.activePallet === "right");
+      DOM.btnPalletRight.classList.toggle("is-required", esc.requiredPallet === "right");
+    }
+
+    const meterPct = Math.round(esc.meter * 100);
+    setTextIfChanged("balanceMeterPct", DOM.hudBalanceMeterPct, `${meterPct}%`);
+    if (HUD_CACHE.balanceMeterWidth !== meterPct) {
+      HUD_CACHE.balanceMeterWidth = meterPct;
+      DOM.hudBalanceMeterBar.style.width = `${meterPct}%`;
+      DOM.hudBalanceMeterBar.classList.toggle("is-locked", esc.angleAligned && esc.palletAligned);
+    }
+    setTextIfChanged("loadState", DOM.hudLoadState, GAME_STATE.load.state);
 
     const bal = GAME_STATE.balance;
     const statusText = bal.status;
@@ -3282,12 +3995,12 @@
     }
 
     // Telemetry strip
-    const modeLabel = GAME_STATE.mode === "PAUSED" ? "PAUSED" : "ACTIVE";
+    const modeLabel = GAME_STATE.mode;
     if (HUD_CACHE.mode !== modeLabel) {
       HUD_CACHE.mode = modeLabel;
-      DOM.hudMode.textContent = modeLabel;
-      DOM.hudLoopDot.classList.toggle("is-running", modeLabel === "ACTIVE");
-      DOM.hudLoopDot.classList.toggle("is-paused", modeLabel === "PAUSED");
+      DOM.hudMode.textContent = modeLabel === "PLAYING" ? "ACTIVE" : modeLabel;
+      DOM.hudLoopDot.classList.toggle("is-running", modeLabel === "PLAYING");
+      DOM.hudLoopDot.classList.toggle("is-paused", modeLabel !== "PLAYING");
     }
     setTextIfChanged("fps", DOM.hudFps, String(GAME_STATE.fps));
     setTextIfChanged("frame", DOM.hudFrame, String(GAME_STATE.frameCount));
@@ -3327,12 +4040,15 @@
     syncPauseOverlay();
     syncHUD();
 
-    // Expose read-only inspection handle for debugging & Phase 2 development
+    // Expose read-only inspection handle for debugging & verification
     window.G0741 = {
       getState: () => GAME_STATE,
       pause: () => togglePause(true),
       resume: () => togglePause(false),
       reset: resetGame,
+      setPallet: setActivePallet,
+      togglePallet,
+      releaseLoad,
       CONFIG,
     };
 
