@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 11,
+    PHASE: 12,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -219,6 +219,15 @@
         startSide: "right",
         initialLeftBob: -0.5,
         initialRightBob: 0.78,
+      },
+      {
+        stage: 5,
+        requiredAngleDeg: 16.0,
+        toleranceDeg: 2.6,
+        requiredPallet: "right",
+        startSide: "left",
+        initialLeftBob: -0.74,
+        initialRightBob: 0.42,
       },
     ]),
 
@@ -1665,20 +1674,26 @@
 
     for (let i = 0; i < coils.length; i++) {
       const c = coils[i];
-      // Predictable sinusoidal patrol pattern
-      c.x = c.cx + Math.sin(t * c.speed + c.phase) * c.ampX;
-      c.y = c.cy + Math.sin(t * c.speed + c.phase) * c.ampY;
+      // Phase 12: Faster coil patrol & safe zone shielding on Level 5
+      const speedMult = GAME_STATE.level === 5 ? 1.35 : 1.0;
+      c.x = c.cx + Math.sin(t * c.speed * speedMult + c.phase) * c.ampX;
+      c.y = c.cy + Math.sin(t * c.speed * speedMult + c.phase) * c.ampY;
       c.spin += dt * (4.2 + (c.warning ? 3.5 : 0));
       c.pulse = Math.sin(t * 7.5 + i) * 0.5 + 0.5;
       c.hitCooldown = Math.max(0, c.hitCooldown - dt);
 
+      const inSafeZone =
+        GAME_STATE.level === 5 &&
+        ((Math.abs(pcx + 150) < 38 && Math.abs(pcy - 170) < 34) ||
+          (Math.abs(pcx - 150) < 38 && Math.abs(pcy - 170) < 34));
+
       const dPlayer = Math.hypot(pcx - c.x, pcy - c.y);
       const dLoad = load ? Math.hypot(load.worldX - c.x, load.worldY - c.y) : 999;
-      c.warning = dPlayer < c.warnDist || dLoad < c.warnDist;
+      c.warning = !inSafeZone && (dPlayer < c.warnDist || dLoad < c.warnDist);
 
       // Player ↔ Mainspring Coil collision (knockback + sparks + slight integrity dip)
       const minP = c.radius + pRad;
-      if (dPlayer < minP && c.hitCooldown <= 0) {
+      if (!inSafeZone && dPlayer < minP && c.hitCooldown <= 0) {
         const nx = dPlayer > 1e-4 ? (pcx - c.x) / dPlayer : 0;
         const ny = dPlayer > 1e-4 ? (pcy - c.y) / dPlayer : -1;
         p.vx += nx * 280;
@@ -2746,6 +2761,12 @@
     // Phase 11: Level 4 rotating pocketwatch chamber status banner
     if (GAME_STATE.level === 4) {
       drawLevel4Banner(ctx);
+    }
+
+    // Phase 12: Level 5 narrow mechanical corridor, safe zones & warning banner
+    if (GAME_STATE.level === 5) {
+      drawLevel5Corridor(ctx);
+      drawLevel5Banner(ctx);
     }
 
     // Subtle gravity direction & 5-action shift flash ring inside watch
@@ -4561,6 +4582,75 @@
     ctx.font = '600 10px "Consolas", monospace';
     ctx.fillText(
       `GRAVITY ${dirInfo.arrow} ${dirInfo.deg}° ${dirInfo.label}   ·   SHIFT IN ${grav.actionsRemaining}`,
+      0,
+      9
+    );
+    ctx.restore();
+  }
+
+  function drawLevel5Corridor(ctx) {
+    const pulse = 0.55 + Math.sin(GAME_STATE.elapsedTime * 4) * 0.35;
+    ctx.save();
+    // Narrow corridor guide rails flanking the lower sweep
+    ctx.strokeStyle = "rgba(208, 164, 88, 0.55)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-185, 212);
+    ctx.lineTo(185, 212);
+    ctx.moveTo(-185, 256);
+    ctx.lineTo(185, 256);
+    ctx.stroke();
+
+    // Two glowing emerald safe zones at the corridor ends
+    const zones = [-150, 150];
+    for (let i = 0; i < zones.length; i++) {
+      const zx = zones[i];
+      ctx.fillStyle = `rgba(87, 196, 154, ${0.14 + pulse * 0.1})`;
+      roundRectPath(ctx, zx - 34, 146, 68, 42, 6);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(87, 196, 154, ${0.65 + pulse * 0.3})`;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.fillStyle = "#baf7de";
+      ctx.font = '700 8px "Consolas", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("SAFE", zx, 167);
+    }
+    ctx.restore();
+  }
+
+  function drawLevel5Banner(ctx) {
+    const grav = GAME_STATE.gravity;
+    const anyWarn = GAME_STATE.coils && GAME_STATE.coils.some((c) => c.warning);
+    const accent = anyWarn ? "#ff7296" : "#57c49a";
+
+    ctx.save();
+    ctx.translate(0, -288);
+    ctx.fillStyle = "rgba(12, 14, 19, 0.9)";
+    roundRectPath(ctx, -198, -23, 396, 46, 8);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = anyWarn ? 2.0 : 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    ctx.font = '700 9px "Consolas", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      anyWarn
+        ? "⚠ LEVEL 5 · COIL APPROACHING — USE SAFE ZONES"
+        : `LEVEL 5 · CORRIDOR CLEAR · REQ ${formatSignedAngle(GAME_STATE.watch.targetAngleDeg)}`,
+      0,
+      -8
+    );
+
+    ctx.fillStyle = "#f2ead8";
+    ctx.font = '600 10px "Consolas", monospace';
+    ctx.fillText(
+      `PALLET B · SHIFT IN ${grav.actionsRemaining} · DOCK LOAD TO COMPLETE`,
       0,
       9
     );
