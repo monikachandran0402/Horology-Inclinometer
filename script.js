@@ -1,5 +1,5 @@
 /* ==========================================================================
-   G0741: Horology Inclinometer — Phase 1 Core Architecture
+   G0741: Horology Inclinometer — Phase 2 Movement & Solid Collision Engine
    HTML5 Canvas · Pure CSS · Vanilla JavaScript (Zero External Engines)
    --------------------------------------------------------------------------
    Sections:
@@ -8,8 +8,8 @@
      3. Cached DOM References
      4. Factories & Reset Lifecycle
      5. DPR-Aware Canvas Sizing & Coordinate Mapping
-     6. Input Controller
-     7. Fixed/Clamped Simulation Update
+     6. Input Controller (Keyboard + Pointer/Mouse)
+     7. Sub-Stepped Physics, Solid Collisions & Boundaries
      8. Procedural Pocket Watch & Entity Renderer
      9. Diffed HUD Synchronizer
     10. Main requestAnimationFrame Game Loop & Boot
@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 1,
+    PHASE: 2,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -31,7 +31,8 @@
       OUTER_RADIUS: 424,
       BEZEL_INNER_RADIUS: 378,
       DIAL_RADIUS: 356,
-      INNER_PLAY_RADIUS: 344,
+      INNER_PLAY_RADIUS: 342,
+      FLOOR_Y: 278, // solid lower deck chord inside watch chamber
       CROWN_OFFSET_Y: -456,
       VIEW_PAD_X: 980,
       VIEW_PAD_Y: 1025,
@@ -43,15 +44,25 @@
       IDLE_SWAY_SPEED: 0.55,
     }),
 
-    // Basic Phase 1 player physics constants (ready to expand in Phase 2)
+    // Phase 2 tuned 2D platformer physics constants
     PHYSICS: Object.freeze({
       GRAVITY: 1180,
-      MOVE_ACCEL: 2200,
-      MAX_SPEED_X: 245,
-      GROUND_FRICTION: 1850,
-      AIR_DRAG: 420,
-      JUMP_VELOCITY: -565,
-      COYOTE_TIME: 0.1,
+      FALL_GRAVITY_MULT: 1.18, // crisp downward arc
+      MAX_FALL_SPEED: 920,
+      MOVE_ACCEL: 2450,
+      AIR_ACCEL: 1950,
+      MAX_SPEED_X: 258,
+      GROUND_FRICTION: 2050,
+      AIR_DRAG: 520,
+      JUMP_VELOCITY: -588,
+      JUMP_CUT_MULT: 0.52, // variable jump height on early release
+      FAST_FALL_ACCEL: 680, // holding S / ArrowDown midair
+      COYOTE_TIME: 0.11,
+      JUMP_BUFFER_TIME: 0.11,
+      SUBSTEP_MAX_DISP: 5, // prevents tunneling through thin platforms
+      MOUSE_DEADZONE: 12,
+      MOUSE_FULL_SPEED_DIST: 72,
+      MOUSE_JUMP_THRESHOLD_Y: 24,
     }),
 
     // Horological color palette
@@ -76,14 +87,15 @@
       amber: "#f2a93b",
     }),
 
-    // Playable brass bridges / platforms inside the pocket watch
+    // Solid brass bridges / platforms inside the pocket watch
+    // Horizontal clearances tuned so every solid platform is cleanly jumpable
     PLATFORM_BLUEPRINTS: Object.freeze([
       {
         id: "main_bridge",
         label: "Balance Bridge",
         x: 0,
         y: 184,
-        w: 300,
+        w: 248,
         h: 22,
         type: "solid",
         style: "main",
@@ -92,22 +104,22 @@
       {
         id: "left_escapement",
         label: "Left Escapement",
-        x: -206,
+        x: -210,
         y: 92,
-        w: 146,
+        w: 124,
         h: 17,
-        type: "oneway",
+        type: "solid",
         style: "bridge",
         hasJewels: true,
       },
       {
         id: "right_escapement",
         label: "Right Escapement",
-        x: 206,
+        x: 210,
         y: 92,
-        w: 146,
+        w: 124,
         h: 17,
-        type: "oneway",
+        type: "solid",
         style: "bridge",
         hasJewels: true,
       },
@@ -116,7 +128,7 @@
         label: "Inclinometer Beam",
         x: 0,
         y: 2,
-        w: 228,
+        w: 204,
         h: 16,
         type: "inclinometer",
         style: "pivot",
@@ -125,22 +137,22 @@
       {
         id: "upper_left_plate",
         label: "West Regulator",
-        x: -162,
+        x: -176,
         y: -108,
-        w: 132,
+        w: 120,
         h: 16,
-        type: "oneway",
+        type: "solid",
         style: "bridge",
         hasJewels: false,
       },
       {
         id: "upper_right_plate",
         label: "East Regulator",
-        x: 162,
+        x: 176,
         y: -108,
-        w: 132,
+        w: 120,
         h: 16,
-        type: "oneway",
+        type: "solid",
         style: "bridge",
         hasJewels: false,
       },
@@ -149,9 +161,9 @@
         label: "Crown Sanctuary",
         x: 0,
         y: -206,
-        w: 152,
+        w: 144,
         h: 17,
-        type: "oneway",
+        type: "solid",
         style: "crown",
         hasJewels: true,
       },
@@ -159,10 +171,10 @@
 
     // Collectible ruby jewel markers resting above key platforms
     JEWEL_BLUEPRINTS: Object.freeze([
-      { id: "jewel_1", x: -206, y: 54, value: 250 },
-      { id: "jewel_2", x: 206, y: 54, value: 250 },
-      { id: "jewel_3", x: -162, y: -146, value: 250 },
-      { id: "jewel_4", x: 162, y: -146, value: 250 },
+      { id: "jewel_1", x: -210, y: 54, value: 250 },
+      { id: "jewel_2", x: 210, y: 54, value: 250 },
+      { id: "jewel_3", x: -176, y: -146, value: 250 },
+      { id: "jewel_4", x: 176, y: -146, value: 250 },
     ]),
   });
 
@@ -263,14 +275,23 @@
         offsetY: window.innerHeight * 0.5,
       },
 
-      // Input state flags
+      // Input state flags (keyboard + pointer/mouse)
       input: {
         left: false,
         right: false,
+        down: false,
         jump: false,
-        jumpBuffered: false,
+        jumpJustReleased: false,
+        jumpBufferTimer: 0,
         tiltLeft: false,
         tiltRight: false,
+        mouse: {
+          active: false,
+          down: false,
+          worldX: 0,
+          worldY: 0,
+          pointerId: null,
+        },
       },
 
       // Scene entities
@@ -297,6 +318,7 @@
         keyAngle: 0,
         squashX: 1,
         squashY: 1,
+        lastContactNormal: { x: 0, y: -1 },
       },
     };
   }
@@ -605,14 +627,24 @@
       GAME_STATE.mode = GAME_STATE.mode === "PAUSED" ? "PLAYING" : "PAUSED";
     }
     if (GAME_STATE.mode === "PAUSED") {
-      GAME_STATE.input.left = false;
-      GAME_STATE.input.right = false;
-      GAME_STATE.input.jump = false;
-      GAME_STATE.input.tiltLeft = false;
-      GAME_STATE.input.tiltRight = false;
+      clearActiveInputs();
     }
     syncPauseOverlay();
     syncHUD();
+  }
+
+  function clearActiveInputs() {
+    const inp = GAME_STATE.input;
+    inp.left = false;
+    inp.right = false;
+    inp.down = false;
+    inp.jump = false;
+    inp.jumpJustReleased = false;
+    inp.jumpBufferTimer = 0;
+    inp.tiltLeft = false;
+    inp.tiltRight = false;
+    inp.mouse.down = false;
+    inp.mouse.pointerId = null;
   }
 
   function syncPauseOverlay() {
@@ -648,8 +680,17 @@
   }
 
   /* ------------------------------------------------------------------------
-     6. INPUT CONTROLLER
+     6. INPUT CONTROLLER (Keyboard + Mouse / Pointer)
      ------------------------------------------------------------------------ */
+  function clientToWorld(clientX, clientY) {
+    const rect = DOM.canvas.getBoundingClientRect();
+    const vp = GAME_STATE.viewport;
+    return {
+      x: (clientX - rect.left - vp.offsetX) / vp.scale,
+      y: (clientY - rect.top - vp.offsetY) / vp.scale,
+    };
+  }
+
   function handleKeyDown(event) {
     const code = event.code;
 
@@ -684,10 +725,13 @@
 
     if (code === "ArrowLeft" || code === "KeyA") GAME_STATE.input.left = true;
     if (code === "ArrowRight" || code === "KeyD") GAME_STATE.input.right = true;
+    if (code === "ArrowDown" || code === "KeyS") GAME_STATE.input.down = true;
     if (code === "KeyQ") GAME_STATE.input.tiltLeft = true;
     if (code === "KeyE") GAME_STATE.input.tiltRight = true;
     if (code === "ArrowUp" || code === "KeyW" || code === "Space") {
-      if (!event.repeat) GAME_STATE.input.jumpBuffered = true;
+      if (!event.repeat) {
+        GAME_STATE.input.jumpBufferTimer = CONFIG.PHYSICS.JUMP_BUFFER_TIME;
+      }
       GAME_STATE.input.jump = true;
     }
   }
@@ -696,19 +740,89 @@
     const code = event.code;
     if (code === "ArrowLeft" || code === "KeyA") GAME_STATE.input.left = false;
     if (code === "ArrowRight" || code === "KeyD") GAME_STATE.input.right = false;
+    if (code === "ArrowDown" || code === "KeyS") GAME_STATE.input.down = false;
     if (code === "KeyQ") GAME_STATE.input.tiltLeft = false;
     if (code === "KeyE") GAME_STATE.input.tiltRight = false;
     if (code === "ArrowUp" || code === "KeyW" || code === "Space") {
       GAME_STATE.input.jump = false;
+      GAME_STATE.input.jumpJustReleased = true;
     }
   }
 
+  function handlePointerDown(event) {
+    if (GAME_STATE.mode === "PAUSED") return;
+    const pos = clientToWorld(event.clientX, event.clientY);
+    const mouse = GAME_STATE.input.mouse;
+    mouse.active = true;
+    mouse.worldX = pos.x;
+    mouse.worldY = pos.y;
+
+    // Right-click triggers an immediate crisp jump without steering horizontally
+    if (event.button === 2) {
+      GAME_STATE.input.jumpBufferTimer = CONFIG.PHYSICS.JUMP_BUFFER_TIME;
+      GAME_STATE.input.jump = true;
+      return;
+    }
+
+    if (event.button !== 0 && event.pointerType === "mouse") return;
+
+    mouse.down = true;
+    mouse.pointerId = event.pointerId;
+    if (DOM.canvas.setPointerCapture) {
+      try {
+        DOM.canvas.setPointerCapture(event.pointerId);
+      } catch (_) {
+        // Ignore capture errors on synthetic events
+      }
+    }
+
+    // Clicking above the automaton also triggers a responsive jump toward that height
+    const p = GAME_STATE.player;
+    if (pos.y < p.y - p.height - CONFIG.PHYSICS.MOUSE_JUMP_THRESHOLD_Y) {
+      GAME_STATE.input.jumpBufferTimer = CONFIG.PHYSICS.JUMP_BUFFER_TIME;
+      GAME_STATE.input.jump = true;
+    }
+  }
+
+  function handlePointerMove(event) {
+    const pos = clientToWorld(event.clientX, event.clientY);
+    const mouse = GAME_STATE.input.mouse;
+    mouse.active = true;
+    mouse.worldX = pos.x;
+    mouse.worldY = pos.y;
+  }
+
+  function handlePointerUp(event) {
+    const mouse = GAME_STATE.input.mouse;
+    if (event.button === 2) {
+      GAME_STATE.input.jump = false;
+      GAME_STATE.input.jumpJustReleased = true;
+      return;
+    }
+    if (mouse.pointerId === null || event.pointerId === mouse.pointerId) {
+      mouse.down = false;
+      mouse.pointerId = null;
+      if (GAME_STATE.input.jump) {
+        GAME_STATE.input.jump = false;
+        GAME_STATE.input.jumpJustReleased = true;
+      }
+    }
+  }
+
+  function handlePointerLeave() {
+    const mouse = GAME_STATE.input.mouse;
+    if (!mouse.down) {
+      mouse.active = false;
+    }
+  }
+
+  function handleContextMenu(event) {
+    event.preventDefault();
+  }
+
   function handleWindowBlur() {
-    GAME_STATE.input.left = false;
-    GAME_STATE.input.right = false;
-    GAME_STATE.input.jump = false;
-    GAME_STATE.input.tiltLeft = false;
-    GAME_STATE.input.tiltRight = false;
+    clearActiveInputs();
+    GAME_STATE.input.mouse.active = false;
   }
 
   function bindEvents() {
@@ -716,6 +830,13 @@
     window.addEventListener("keydown", handleKeyDown, { passive: false });
     window.addEventListener("keyup", handleKeyUp);
     window.addEventListener("blur", handleWindowBlur);
+
+    DOM.canvas.addEventListener("pointerdown", handlePointerDown);
+    DOM.canvas.addEventListener("pointermove", handlePointerMove);
+    DOM.canvas.addEventListener("pointerup", handlePointerUp);
+    DOM.canvas.addEventListener("pointercancel", handlePointerUp);
+    DOM.canvas.addEventListener("pointerleave", handlePointerLeave);
+    DOM.canvas.addEventListener("contextmenu", handleContextMenu);
 
     DOM.btnPause.addEventListener("click", () => togglePause());
     DOM.btnResume.addEventListener("click", () => togglePause(false));
@@ -798,25 +919,44 @@
     }
   }
 
-  function getPlatformTopYAt(platform, worldX) {
-    const baseTop = platform.y - platform.h * 0.5;
-    if (!platform.angle) return baseTop;
-    const dx = worldX - platform.x;
-    return platform.y + Math.tan(platform.angle) * dx - platform.h * 0.5 / Math.cos(platform.angle);
-  }
-
+  /* ------------------------------------------------------------------------
+     7. SUB-STEPPED SIMULATION, SOLID COLLISIONS & BOUNDARIES
+     ------------------------------------------------------------------------ */
   function updatePlayer(dt) {
     const p = GAME_STATE.player;
     const input = GAME_STATE.input;
     const phys = CONFIG.PHYSICS;
 
-    const moveDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    // 1. Determine horizontal steering intent (keyboard takes priority over mouse)
+    const kbMove = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    let moveIntent = kbMove;
 
-    // Horizontal acceleration & friction
-    if (moveDir !== 0) {
-      p.vx += moveDir * phys.MOVE_ACCEL * dt;
-      p.vx = clamp(p.vx, -phys.MAX_SPEED_X, phys.MAX_SPEED_X);
-      p.facing = moveDir;
+    if (kbMove === 0 && input.mouse.down) {
+      const dx = input.mouse.worldX - p.x;
+      if (Math.abs(dx) > phys.MOUSE_DEADZONE) {
+        const mag = Math.min(1, (Math.abs(dx) - phys.MOUSE_DEADZONE) / phys.MOUSE_FULL_SPEED_DIST);
+        moveIntent = Math.sign(dx) * Math.max(0.28, mag);
+      }
+    } else if (kbMove === 0 && input.mouse.active && Math.abs(p.vx) < 8) {
+      // Subtle head/visor tracking toward cursor when standing idle
+      const dx = input.mouse.worldX - p.x;
+      if (Math.abs(dx) > 18) p.facing = Math.sign(dx);
+    }
+
+    // 2. Smooth horizontal acceleration & deceleration
+    if (moveIntent !== 0) {
+      const accel = p.grounded ? phys.MOVE_ACCEL : phys.AIR_ACCEL;
+      const targetSpeed = moveIntent * phys.MAX_SPEED_X;
+      if (Math.abs(moveIntent) < 1) {
+        // Gentle proportional steering toward mouse cursor
+        const diff = targetSpeed - p.vx;
+        const maxStep = accel * dt;
+        p.vx += clamp(diff, -maxStep, maxStep);
+      } else {
+        p.vx += moveIntent * accel * dt;
+        p.vx = clamp(p.vx, -phys.MAX_SPEED_X, phys.MAX_SPEED_X);
+      }
+      p.facing = Math.sign(moveIntent);
     } else {
       const drag = p.grounded ? phys.GROUND_FRICTION : phys.AIR_DRAG;
       if (Math.abs(p.vx) <= drag * dt) {
@@ -826,119 +966,357 @@
       }
     }
 
-    // Subtle inclinometer slide force when standing on the pivoted central beam
-    if (p.grounded && p.standingPlatformId === "inclinometer_beam") {
-      const beam = GAME_STATE.platforms.find((pl) => pl.id === "inclinometer_beam");
-      if (beam && Math.abs(beam.angle) > 0.03) {
-        p.vx += Math.sin(beam.angle) * 280 * dt;
-        p.vx = clamp(p.vx, -phys.MAX_SPEED_X * 1.15, phys.MAX_SPEED_X * 1.15);
-      }
-    }
-
-    // Coyote time & buffered jump
+    // 3. Coyote time & jump buffering
     if (p.grounded) {
       p.coyoteTimer = phys.COYOTE_TIME;
     } else {
       p.coyoteTimer = Math.max(0, p.coyoteTimer - dt);
     }
 
-    if (input.jumpBuffered && p.coyoteTimer > 0) {
+    if (input.jumpBufferTimer > 0) {
+      input.jumpBufferTimer = Math.max(0, input.jumpBufferTimer - dt);
+    }
+
+    if (input.jumpBufferTimer > 0 && p.coyoteTimer > 0) {
       p.vy = phys.JUMP_VELOCITY;
       p.grounded = false;
       p.standingPlatformId = null;
       p.coyoteTimer = 0;
-      p.squashX = 0.84;
-      p.squashY = 1.18;
+      input.jumpBufferTimer = 0;
+      p.squashX = 0.82;
+      p.squashY = 1.2;
       spawnSparkBurst(p.x, p.y, CONFIG.PALETTE.brassBright, 5);
     }
-    input.jumpBuffered = false;
 
-    // Gravity integration
-    const prevY = p.y;
-    p.vy += phys.GRAVITY * dt;
-    p.vy = Math.min(p.vy, 900);
+    // Variable jump height: releasing jump early trims upward velocity
+    if (input.jumpJustReleased) {
+      if (p.vy < -140) {
+        p.vy *= phys.JUMP_CUT_MULT;
+      }
+      input.jumpJustReleased = false;
+    }
 
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
+    // 4. Gravity (slightly stronger on descent + optional fast-fall on S/Down)
+    const gravMult = p.vy > 0 ? phys.FALL_GRAVITY_MULT : 1;
+    p.vy += phys.GRAVITY * gravMult * dt;
+    if (!p.grounded && input.down && p.vy > -120) {
+      p.vy += phys.FAST_FALL_ACCEL * dt;
+    }
+    p.vy = Math.min(p.vy, phys.MAX_FALL_SPEED);
 
-    // One-way top-surface platform collisions (supports angled inclinometer beam)
-    let landed = false;
-    const halfW = p.width * 0.42;
+    // 5. Sub-stepped integration + true solid collision resolution (zero pass-through)
+    const wasGrounded = p.grounded;
+    const preStepVy = p.vy;
+    const estDisp = Math.max(Math.abs(p.vx) * dt, Math.abs(p.vy) * dt);
+    const steps = clamp(Math.ceil(estDisp / phys.SUBSTEP_MAX_DISP), 1, 10);
+    const subDt = dt / steps;
 
-    if (p.vy >= 0) {
+    let landedThisFrame = false;
+    let groundedPlatformId = null;
+    let landedNormal = { x: 0, y: -1 };
+    let hardLanded = false;
+
+    for (let s = 0; s < steps; s++) {
+      p.x += p.vx * subDt;
+      p.y += p.vy * subDt;
+
+      // Reset ground probe per sub-step
+      let subGrounded = false;
+      let subPlatformId = null;
+      let subNormal = { x: 0, y: -1 };
+
+      // Check every solid platform (two passes handle tricky corners cleanly)
       for (let i = 0; i < GAME_STATE.platforms.length; i++) {
         const pl = GAME_STATE.platforms[i];
-        const cosA = pl.angle ? Math.cos(pl.angle) : 1;
-        const halfLen = pl.w * 0.5 * cosA;
-        if (p.x + halfW < pl.x - halfLen || p.x - halfW > pl.x + halfLen) continue;
+        const hit = pl.angle
+          ? resolveRotatedPlatformCollision(p, pl)
+          : resolveAxisAlignedPlatformCollision(p, pl);
 
-        const topY = getPlatformTopYAt(pl, p.x);
-        const isOnThis = p.grounded && p.standingPlatformId === pl.id;
-        const snapUp = isOnThis ? 16 : 6;
-        const snapDown = isOnThis ? 10 : 2;
-        if (prevY <= topY + snapUp && p.y >= topY - snapDown) {
-          if (!p.grounded && p.vy > 180) {
-            p.squashX = 1.18;
-            p.squashY = 0.84;
-            pl.highlight = 1;
-            spawnSparkBurst(p.x, topY, CONFIG.PALETTE.brassMid, 4);
+        if (hit) {
+          if (hit.type === "top") {
+            subGrounded = true;
+            subPlatformId = pl.id;
+            subNormal = hit.normal;
+            if (!wasGrounded && preStepVy > 180) {
+              hardLanded = true;
+              pl.highlight = 1;
+            }
+            // Slide impulse when standing on the tilted central inclinometer beam
+            if (pl.pivot && Math.abs(pl.angle) > 0.03) {
+              p.vx += Math.sin(pl.angle) * 280 * subDt;
+              p.vx = clamp(p.vx, -phys.MAX_SPEED_X * 1.15, phys.MAX_SPEED_X * 1.15);
+            }
+          } else if (hit.type === "bottom" && hit.bonked) {
+            spawnSparkBurst(p.x, p.y - p.height, CONFIG.PALETTE.brassBright, 4);
+            pl.highlight = 0.7;
           }
-          p.y = topY;
-          p.vy = 0;
-          p.grounded = true;
-          p.standingPlatformId = pl.id;
-          landed = true;
-          break;
         }
       }
-    }
 
-    if (!landed) {
-      p.grounded = false;
-      p.standingPlatformId = null;
-    }
-
-    // Keep player strictly inside the giant pocket watch inner case
-    const safeRadius = CONFIG.WATCH.INNER_PLAY_RADIUS - 18;
-    const distFromCenter = Math.hypot(p.x, p.y - 10);
-    if (distFromCenter > safeRadius) {
-      const nx = p.x / distFromCenter;
-      const ny = (p.y - 10) / distFromCenter;
-      p.x = nx * safeRadius;
-      p.y = 10 + ny * safeRadius;
-
-      // Gently reflect velocity back inside the circular rim
-      const dot = p.vx * nx + p.vy * ny;
-      if (dot > 0) {
-        p.vx -= nx * dot * 1.1;
-        p.vy -= ny * dot * 0.9;
+      // Solid lower chassis deck inside the watch bottom
+      const floorY = CONFIG.WATCH.FLOOR_Y;
+      if (p.y >= floorY) {
+        p.y = floorY;
+        if (p.vy > 0) {
+          if (!wasGrounded && preStepVy > 180) hardLanded = true;
+          p.vy = 0;
+        }
+        subGrounded = true;
+        subPlatformId = "lower_deck";
+        subNormal = { x: 0, y: -1 };
       }
 
-      // If player ever drops to the very bottom bowl rim, gently place back on main bridge
-      if (p.y > 292) {
-        p.x = 0;
-        p.y = 173;
-        p.vx = 0;
-        p.vy = 0;
-        p.grounded = true;
-        p.standingPlatformId = "main_bridge";
-        spawnSparkBurst(0, 173, CONFIG.PALETTE.amber, 8);
+      // Circular inner pocket watch bezel boundary (checks both foot & head capsule circles)
+      constrainPlayerToWatchRim(p, subGrounded);
+
+      // Final single-screen canvas safety clamp
+      constrainPlayerToScreenBounds(p);
+
+      if (subGrounded) {
+        landedThisFrame = true;
+        groundedPlatformId = subPlatformId;
+        landedNormal = subNormal;
       }
     }
 
-    // Character animations
+    p.grounded = landedThisFrame;
+    p.standingPlatformId = landedThisFrame ? groundedPlatformId : null;
+    p.lastContactNormal = landedNormal;
+
+    if (hardLanded) {
+      p.squashX = 1.18;
+      p.squashY = 0.82;
+      spawnSparkBurst(p.x, p.y, CONFIG.PALETTE.brassMid, 5);
+    }
+
+    // 6. Character animations
     const speedRatio = Math.min(1, Math.abs(p.vx) / phys.MAX_SPEED_X);
     if (p.grounded && speedRatio > 0.05) {
-      p.walkPhase += dt * (8 + speedRatio * 7);
+      p.walkPhase += dt * (8 + speedRatio * 8);
     } else {
       p.walkPhase += dt * 1.6;
     }
     p.idlePhase += dt * 3.1;
-    p.keyAngle += dt * (2.6 + speedRatio * 5.0);
+    p.keyAngle += dt * (2.6 + speedRatio * 5.2);
 
     // Relax squash & stretch smoothly
     p.squashX += (1 - p.squashX) * Math.min(1, dt * 12);
     p.squashY += (1 - p.squashY) * Math.min(1, dt * 12);
+  }
+
+  /**
+   * Solid AABB-vs-AABB resolution for fixed horizontal brass bridges.
+   * Blocks entry from top, bottom, left, and right.
+   */
+  function resolveAxisAlignedPlatformCollision(p, pl) {
+    const halfW = p.width * 0.5;
+    const pLeft = p.x - halfW;
+    const pRight = p.x + halfW;
+    const pTop = p.y - p.height;
+    const pBottom = p.y;
+
+    const plLeft = pl.x - pl.w * 0.5;
+    const plRight = pl.x + pl.w * 0.5;
+    const plTop = pl.y - pl.h * 0.5;
+    const plBottom = pl.y + pl.h * 0.5;
+
+    const overlapLeft = pRight - plLeft;
+    const overlapRight = plRight - pLeft;
+    const overlapTop = pBottom - plTop;
+    const overlapBottom = plBottom - pTop;
+
+    if (overlapLeft <= 0 || overlapRight <= 0 || overlapTop <= 0 || overlapBottom <= 0) {
+      return null;
+    }
+
+    const minX = Math.min(overlapLeft, overlapRight);
+    const minY = Math.min(overlapTop, overlapBottom);
+
+    if (minY <= minX) {
+      if (overlapTop <= overlapBottom) {
+        // Land / stand on top edge
+        p.y = plTop;
+        if (p.vy > 0) p.vy = 0;
+        return { type: "top", normal: { x: 0, y: -1 } };
+      }
+      // Solid underside head-bonk
+      const bonked = p.vy < -100;
+      p.y = plBottom + p.height;
+      if (p.vy < 0) p.vy = 0;
+      return { type: "bottom", normal: { x: 0, y: 1 }, bonked };
+    }
+
+    // Solid left / right side wall stop
+    if (overlapLeft < overlapRight) {
+      p.x = plLeft - halfW;
+      if (p.vx > 0) p.vx = 0;
+      return { type: "side", normal: { x: -1, y: 0 } };
+    }
+
+    p.x = plRight + halfW;
+    if (p.vx < 0) p.vx = 0;
+    return { type: "side", normal: { x: 1, y: 0 } };
+  }
+
+  /**
+   * Solid Capsule-vs-OBB resolution for the tilted central inclinometer beam.
+   * Uses foot + head circles in beam-local space so corners never snag and
+   * the player cannot pass through from any direction.
+   */
+  function resolveRotatedPlatformCollision(p, pl) {
+    const r = p.width * 0.5; // 12px capsule radius matches player width 24px
+    const hw = pl.w * 0.5;
+    const hh = pl.h * 0.5;
+    const cos = Math.cos(pl.angle);
+    const sin = Math.sin(pl.angle);
+
+    const circles = [
+      { x: p.x, y: p.y - r }, // foot circle
+      { x: p.x, y: p.y - p.height + r }, // head circle
+    ];
+
+    let best = null;
+
+    for (let i = 0; i < circles.length; i++) {
+      const c = circles[i];
+      const dx = c.x - pl.x;
+      const dy = c.y - pl.y;
+      // Rotate into beam local coordinates
+      const lx = dx * cos + dy * sin;
+      const ly = -dx * sin + dy * cos;
+
+      const clx = clamp(lx, -hw, hw);
+      const cly = clamp(ly, -hh, hh);
+      let nxL = lx - clx;
+      let nyL = ly - cly;
+      const dist = Math.hypot(nxL, nyL);
+
+      let pen = 0;
+      if (dist < 1e-6) {
+        // Rare deep-overlap fallback: push toward nearest local face
+        const penX = hw - Math.abs(lx);
+        const penY = hh - Math.abs(ly);
+        if (penY <= penX) {
+          nxL = 0;
+          nyL = ly < 0 ? -1 : 1;
+          pen = penY + r;
+        } else {
+          nxL = lx < 0 ? -1 : 1;
+          nyL = 0;
+          pen = penX + r;
+        }
+      } else if (dist < r) {
+        pen = r - dist;
+        nxL /= dist;
+        nyL /= dist;
+      } else {
+        continue;
+      }
+
+      if (!best || pen > best.pen) {
+        // Rotate normal back to world coordinates
+        best = {
+          pen,
+          nx: nxL * cos - nyL * sin,
+          ny: nxL * sin + nyL * cos,
+        };
+      }
+    }
+
+    if (!best) return null;
+
+    p.x += best.nx * best.pen;
+    p.y += best.ny * best.pen;
+
+    const vn = p.vx * best.nx + p.vy * best.ny;
+    let bonked = false;
+    if (vn < 0) {
+      if (best.ny > 0.55 && vn < -100) bonked = true;
+      p.vx -= vn * best.nx;
+      p.vy -= vn * best.ny;
+    }
+
+    if (best.ny < -0.55) {
+      return { type: "top", normal: { x: best.nx, y: best.ny } };
+    }
+    if (best.ny > 0.55) {
+      return { type: "bottom", normal: { x: best.nx, y: best.ny }, bonked };
+    }
+    return { type: "side", normal: { x: best.nx, y: best.ny } };
+  }
+
+  /**
+   * Keeps the player's entire capsule strictly inside the circular watch rim.
+   */
+  function constrainPlayerToWatchRim(p, isGrounded) {
+    const r = p.width * 0.5;
+    const maxDist = CONFIG.WATCH.INNER_PLAY_RADIUS - r;
+    const circles = [
+      { x: p.x, y: p.y - r },
+      { x: p.x, y: p.y - p.height + r },
+    ];
+
+    for (let i = 0; i < circles.length; i++) {
+      const c = circles[i];
+      const dist = Math.hypot(c.x, c.y);
+      if (dist > maxDist && dist > 1e-6) {
+        const nx = c.x / dist;
+        const ny = c.y / dist;
+
+        // While grounded along the lower bowl / deck, stop horizontally at the
+        // curved rim instead of pushing the player upward up the wall
+        if (isGrounded && ny > 0.35 && Math.abs(c.y) < maxDist) {
+          const maxChordX = Math.sqrt(maxDist * maxDist - c.y * c.y);
+          p.x = Math.sign(c.x) * maxChordX;
+          if (Math.sign(p.vx) === Math.sign(c.x)) p.vx = 0;
+        } else {
+          const push = dist - maxDist;
+          p.x -= nx * push;
+          p.y -= ny * push;
+
+          // Cancel outward velocity component along the rim normal
+          const vn = p.vx * nx + p.vy * ny;
+          if (vn > 0) {
+            p.vx -= vn * nx;
+            p.vy -= vn * ny;
+          }
+        }
+
+        // Refresh second circle after push
+        if (i === 0 && circles[1]) {
+          circles[1].x = p.x;
+          circles[1].y = p.y - p.height + r;
+        }
+      }
+    }
+  }
+
+  /**
+   * Guarantees the player always remains inside visible single-screen canvas bounds.
+   */
+  function constrainPlayerToScreenBounds(p) {
+    const vp = GAME_STATE.viewport;
+    if (vp.scale <= 0) return;
+
+    const minWorldX = (16 - vp.offsetX) / vp.scale + p.width * 0.5;
+    const maxWorldX = (vp.width - 16 - vp.offsetX) / vp.scale - p.width * 0.5;
+    const minWorldY = (8 - vp.offsetY) / vp.scale + p.height;
+    const maxWorldY = (vp.height - 8 - vp.offsetY) / vp.scale;
+
+    if (p.x < minWorldX) {
+      p.x = minWorldX;
+      if (p.vx < 0) p.vx = 0;
+    } else if (p.x > maxWorldX) {
+      p.x = maxWorldX;
+      if (p.vx > 0) p.vx = 0;
+    }
+    if (p.y < minWorldY) {
+      p.y = minWorldY;
+      if (p.vy < 0) p.vy = 0;
+    } else if (p.y > maxWorldY) {
+      p.y = maxWorldY;
+      if (p.vy > 0) p.vy = 0;
+    }
   }
 
   function updateJewels() {
@@ -1033,11 +1411,17 @@
     // Structural brass struts connecting platforms subtly to the case walls
     drawBridgeSupports(ctx);
 
+    // Solid lower chassis deck (floor boundary at bottom of watch chamber)
+    drawLowerChassisDeck(ctx);
+
     // Playable platforms
     drawPlatforms(ctx);
 
     // Ruby jewel markers
     drawJewels(ctx);
+
+    // Subtle mouse / touch target reticle when pointer steering is active
+    drawPointerReticle(ctx);
 
     // Player clockwork automaton
     drawPlayer(ctx);
@@ -1285,16 +1669,9 @@
     drawScrew(ctx, 280, -46, 7, 1.8, "steel");
     drawScrew(ctx, -252, 165, 6.5, 2.3, "steel");
     drawScrew(ctx, 252, 165, 6.5, 0.9, "steel");
+    // Chassis rivets flanking the upper arch
     drawScrew(ctx, -108, -264, 6, 1.1, "steel");
     drawScrew(ctx, 108, -264, 6, 2.7, "steel");
-
-    // Engraved maker plate mark near the lower-center inner dial
-    ctx.save();
-    ctx.fillStyle = "rgba(232, 198, 128, 0.34)";
-    ctx.font = '600 11px Georgia, "Palatino Linotype", serif';
-    ctx.textAlign = "center";
-    ctx.fillText("CALIBRE  G0741   ·   21 JEWELS", 0, 264);
-    ctx.restore();
   }
 
   function drawClockworkHandsBackdrop(ctx) {
@@ -1567,9 +1944,9 @@
     for (let i = 0; i < labels.length; i++) {
       const item = labels[i];
       const a = degToRad(item.deg + 90); // centered at bottom 6 o'clock
-      const lx = Math.cos(a) * (r - 44);
-      const ly = Math.sin(a) * (r - 44);
-      ctx.fillStyle = item.deg === 0 ? "rgba(87, 196, 154, 0.85)" : "rgba(232, 200, 134, 0.58)";
+      const lx = Math.cos(a) * (r - 30);
+      const ly = Math.sin(a) * (r - 30);
+      ctx.fillStyle = item.deg === 0 ? "rgba(87, 196, 154, 0.9)" : "rgba(232, 200, 134, 0.65)";
       ctx.fillText(item.text, lx, ly);
     }
 
@@ -1603,10 +1980,10 @@
     const supports = [
       [-262, 100, -326, 132],
       [262, 100, 326, 132],
-      [-216, -100, -304, -148],
-      [216, -100, 304, -148],
-      [-115, 195, -168, 294],
-      [115, 195, 168, 294],
+      [-224, -100, -308, -148],
+      [224, -100, 308, -148],
+      [-92, 195, -138, 278],
+      [92, 195, 138, 278],
       [-52, -198, -76, -328],
       [52, -198, 76, -328],
     ];
@@ -2030,20 +2407,121 @@
     ctx.restore();
   }
 
+  function drawLowerChassisDeck(ctx) {
+    const floorY = CONFIG.WATCH.FLOOR_Y;
+    const R = CONFIG.WATCH.DIAL_RADIUS;
+    const halfSpan = Math.sqrt(Math.max(0, R * R - floorY * floorY));
+
+    ctx.save();
+
+    // Recessed dark base plate filling the bottom chord below the deck
+    const deckGrad = ctx.createLinearGradient(0, floorY, 0, R);
+    deckGrad.addColorStop(0, "#2c2419");
+    deckGrad.addColorStop(0.18, "#1b1713");
+    deckGrad.addColorStop(1, "#0b0a09");
+    ctx.fillStyle = deckGrad;
+    ctx.beginPath();
+    ctx.moveTo(-halfSpan - 8, floorY);
+    ctx.lineTo(halfSpan + 8, floorY);
+    ctx.lineTo(halfSpan + 8, R + 8);
+    ctx.lineTo(-halfSpan - 8, R + 8);
+    ctx.closePath();
+    ctx.fill();
+
+    // Machined brass top lip along FLOOR_Y
+    const lipGrad = ctx.createLinearGradient(-halfSpan, floorY, halfSpan, floorY + 10);
+    lipGrad.addColorStop(0, "#6f4e1f");
+    lipGrad.addColorStop(0.28, "#f0cf88");
+    lipGrad.addColorStop(0.5, "#c59241");
+    lipGrad.addColorStop(0.75, "#f3d799");
+    lipGrad.addColorStop(1, "#5c3f17");
+    ctx.fillStyle = lipGrad;
+    ctx.fillRect(-halfSpan - 6, floorY, (halfSpan + 6) * 2, 10);
+
+    // Crisp walking highlight edge & shadow seam
+    ctx.strokeStyle = "rgba(255, 244, 206, 0.65)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-halfSpan, floorY + 1);
+    ctx.lineTo(halfSpan, floorY + 1);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#2b1b08";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-halfSpan - 6, floorY + 10);
+    ctx.lineTo(halfSpan + 6, floorY + 10);
+    ctx.stroke();
+
+    // Rivets along lower deck bar
+    for (let rx = -168; rx <= 168; rx += 56) {
+      drawScrew(ctx, rx, floorY + 5, 2.5, rx * 0.05, "steel");
+    }
+
+    // Engraved maker plate nestled cleanly inside the lower deck fascia
+    ctx.fillStyle = "rgba(232, 198, 128, 0.56)";
+    ctx.font = '600 10px Georgia, "Palatino Linotype", serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("CALIBRE  G0741   ·   21 JEWELS", 0, floorY + 23);
+
+    ctx.restore();
+  }
+
+  function drawPointerReticle(ctx) {
+    const mouse = GAME_STATE.input.mouse;
+    if (!mouse.down || GAME_STATE.mode === "PAUSED") return;
+
+    const p = GAME_STATE.player;
+    ctx.save();
+
+    // Subtle brass dashed guide line from automaton center to pointer target
+    ctx.strokeStyle = "rgba(243, 213, 148, 0.34)";
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 5]);
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y - p.height * 0.5);
+    ctx.lineTo(mouse.worldX, mouse.worldY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Delicate target crosshair ring
+    ctx.translate(mouse.worldX, mouse.worldY);
+    ctx.strokeStyle = "rgba(243, 213, 148, 0.78)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 9, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = "#57c49a";
+    ctx.beginPath();
+    ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
   function drawDebugOverlay(ctx) {
     ctx.save();
-    ctx.strokeStyle = "rgba(87, 196, 154, 0.65)";
+    ctx.strokeStyle = "rgba(87, 196, 154, 0.7)";
     ctx.lineWidth = 1.2;
     ctx.setLineDash([4, 4]);
 
-    // Safe inner play radius
+    // Safe circular inner play radius
     ctx.beginPath();
-    ctx.arc(0, 10, CONFIG.WATCH.INNER_PLAY_RADIUS - 18, 0, Math.PI * 2);
+    ctx.arc(0, 0, CONFIG.WATCH.INNER_PLAY_RADIUS, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Platform collision surfaces
+    // Lower solid deck line
+    ctx.strokeStyle = "rgba(255, 110, 148, 0.85)";
+    ctx.beginPath();
+    ctx.moveTo(-260, CONFIG.WATCH.FLOOR_Y);
+    ctx.lineTo(260, CONFIG.WATCH.FLOOR_Y);
+    ctx.stroke();
+
+    // Solid platform collision boxes
     ctx.setLineDash([]);
-    ctx.strokeStyle = "rgba(242, 169, 59, 0.85)";
+    ctx.strokeStyle = "rgba(242, 169, 59, 0.88)";
     for (let i = 0; i < GAME_STATE.platforms.length; i++) {
       const pl = GAME_STATE.platforms[i];
       ctx.save();
@@ -2053,20 +2531,42 @@
       ctx.restore();
     }
 
-    // Player bounds & velocity vector
+    // Player bounding box + foot/head capsule circles + velocity vector
     const p = GAME_STATE.player;
+    const r = p.width * 0.5;
     ctx.strokeStyle = "#5ef2ff";
-    ctx.strokeRect(p.x - p.width * 0.5, p.y - p.height, p.width, p.height);
+    ctx.strokeRect(p.x - r, p.y - p.height, p.width, p.height);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y - r, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y - p.height + r, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Velocity vector
     ctx.beginPath();
     ctx.moveTo(p.x, p.y - p.height * 0.5);
     ctx.lineTo(p.x + p.vx * 0.16, p.y - p.height * 0.5 + p.vy * 0.16);
     ctx.stroke();
 
+    // Grounded contact normal indicator
+    if (p.grounded) {
+      ctx.strokeStyle = "#57c49a";
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(
+        p.x + p.lastContactNormal.x * 22,
+        p.y + p.lastContactNormal.y * 22
+      );
+      ctx.stroke();
+    }
+
     ctx.fillStyle = "#5ef2ff";
     ctx.font = '11px "Consolas", monospace';
+    ctx.textAlign = "center";
     ctx.fillText(
-      `P(${p.x.toFixed(0)}, ${p.y.toFixed(0)}) V(${p.vx.toFixed(0)}, ${p.vy.toFixed(0)}) G:${p.grounded}`,
-      -135,
+      `P(${p.x.toFixed(0)}, ${p.y.toFixed(0)}) V(${p.vx.toFixed(0)}, ${p.vy.toFixed(0)}) G:${p.grounded} [${p.standingPlatformId || "air"}]`,
+      0,
       -268
     );
     ctx.restore();
