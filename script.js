@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 10,
+    PHASE: 11,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -2674,10 +2674,16 @@
     ctx.clip();
 
     drawMechanicalBackground(ctx);
+    // Phase 11: Smoothly rotating inner gear chamber decoration on Level 4
+    ctx.save();
+    if (GAME_STATE.level === 4) {
+      ctx.rotate(Math.sin(GAME_STATE.elapsedTime * 0.22) * 0.08 + GAME_STATE.gravity.angleRad * 0.15);
+    }
     drawGearsByLayer(ctx, 0);
     drawClockworkHandsBackdrop(ctx);
     drawBalanceWheel(ctx);
     drawGearsByLayer(ctx, 1);
+    ctx.restore();
     drawDialInclinometerMarkings(ctx);
     drawMotes(ctx);
     drawGearsByLayer(ctx, 2);
@@ -2736,6 +2742,10 @@
     }
     if (GAME_STATE.level === 3) {
       drawLevel3Banner(ctx);
+    }
+    // Phase 11: Level 4 rotating pocketwatch chamber status banner
+    if (GAME_STATE.level === 4) {
+      drawLevel4Banner(ctx);
     }
 
     // Subtle gravity direction & 5-action shift flash ring inside watch
@@ -4517,6 +4527,40 @@
     ctx.font = '600 10px "Consolas", monospace';
     ctx.fillText(
       `ACTIONS: ${grav.actionsTaken}   ·   NEXT SHIFT: ${grav.actionsRemaining} LEFT`,
+      0,
+      9
+    );
+    ctx.restore();
+  }
+
+  function drawLevel4Banner(ctx) {
+    const grav = GAME_STATE.gravity;
+    const dirInfo = CONFIG.GRAVITY_SHIFT.DIRECTIONS[grav.dirIndex];
+    const isWarn = grav.actionsRemaining <= 2;
+
+    ctx.save();
+    ctx.translate(0, -288);
+    ctx.fillStyle = "rgba(12, 14, 19, 0.9)";
+    roundRectPath(ctx, -196, -23, 392, 46, 8);
+    ctx.fill();
+    ctx.strokeStyle = isWarn ? "#ff7296" : "#f3d594";
+    ctx.lineWidth = isWarn ? 2.0 : 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = isWarn ? "#ff7296" : "#f3d594";
+    ctx.font = '700 9px "Consolas", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      `LEVEL 4 · ROTATING CHAMBER · REQ ${formatSignedAngle(GAME_STATE.watch.targetAngleDeg)}`,
+      0,
+      -8
+    );
+
+    ctx.fillStyle = "#f2ead8";
+    ctx.font = '600 10px "Consolas", monospace';
+    ctx.fillText(
+      `GRAVITY ${dirInfo.arrow} ${dirInfo.deg}° ${dirInfo.label}   ·   SHIFT IN ${grav.actionsRemaining}`,
       0,
       9
     );
