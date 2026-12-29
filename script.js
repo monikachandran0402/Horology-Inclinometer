@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 7,
+    PHASE: 8,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -1628,6 +1628,13 @@
   function updateMainspringCoils(dt) {
     const coils = GAME_STATE.coils;
     if (!coils) return;
+    // Phase 8: Keep Level 1 as a safe beginner tutorial with no active moving spring obstacles
+    if (GAME_STATE.level === 1) {
+      for (let i = 0; i < coils.length; i++) {
+        coils[i].warning = false;
+      }
+      return;
+    }
     const p = GAME_STATE.player;
     const grav = GAME_STATE.gravity;
     const pcx = p.x - grav.gx * (p.height * 0.5);
@@ -2688,8 +2695,15 @@
     // Sparks
     drawSparks(ctx);
 
-    // Phase 7: Moving mainspring coil mechanical obstacles & warnings
-    drawMainspringCoils(ctx);
+    // Phase 7: Moving mainspring coil mechanical obstacles & warnings (active from Stage 2+)
+    if (GAME_STATE.level > 1) {
+      drawMainspringCoils(ctx);
+    }
+
+    // Phase 8: Beginner tutorial instructions & completion banner on Stage 1
+    if (GAME_STATE.level === 1) {
+      drawTutorialBanner(ctx);
+    }
 
     // Subtle gravity direction & 5-action shift flash ring inside watch
     drawGravityCompass(ctx);
@@ -4300,6 +4314,56 @@
 
       ctx.restore();
     }
+  }
+
+  function drawTutorialBanner(ctx) {
+    const esc = GAME_STATE.escapement;
+    const load = GAME_STATE.load;
+    let label = "TUTORIAL · LEVEL 1";
+    let text = "MOVE: A/D · JUMP: Space · Then balance the beam";
+    let accent = "#f3d594";
+
+    if (load.state === "DOCKED") {
+      label = "TUTORIAL COMPLETE";
+      text = "Great work! Advancing to Stage 2 (Springs Active)...";
+      accent = "#57c49a";
+    } else if (load.state === "ROLLING") {
+      label = "GUIDING LOAD";
+      text = "Keep the beam tilted gently toward the emerald dock!";
+      accent = "#57c49a";
+    } else if (esc.angleAligned && esc.palletAligned) {
+      label = "HOLD BALANCED";
+      text = "Balance meter charging — Load will release automatically";
+      accent = "#57c49a";
+    } else if (!esc.palletAligned) {
+      label = "STEP 1 · PALLET";
+      text = "Press F (or click B) to engage Pallet B";
+      accent = "#f2a93b";
+    } else {
+      label = "STEP 2 · BALANCE";
+      text = "Adjust Plumb Bobs (Z/X · C/V or Drag) to +8°";
+      accent = "#f2a93b";
+    }
+
+    ctx.save();
+    ctx.translate(0, -288);
+    ctx.fillStyle = "rgba(12, 14, 19, 0.86)";
+    roundRectPath(ctx, -178, -22, 356, 44, 8);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    ctx.font = '700 9px "Consolas", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, 0, -9);
+
+    ctx.fillStyle = "#f2ead8";
+    ctx.font = '600 10.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(text, 0, 8);
+    ctx.restore();
   }
 
   function drawMainspringCoils(ctx) {
