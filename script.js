@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 19,
+    PHASE: 20,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -522,9 +522,13 @@
     hudFps: document.getElementById("hudFps"),
     hudFrame: document.getElementById("hudFrame"),
     btnPause: document.getElementById("btnPause"),
+    btnLevels: document.getElementById("btnLevels"),
     btnReset: document.getElementById("btnReset"),
     btnResume: document.getElementById("btnResume"),
     btnOverlayReset: document.getElementById("btnOverlayReset"),
+    levelSelectOverlay: document.getElementById("levelSelectOverlay"),
+    levelGrid: document.getElementById("levelGrid"),
+    btnCloseLevels: document.getElementById("btnCloseLevels"),
     pauseOverlay: document.getElementById("pauseOverlay"),
     overlayBadge: document.getElementById("overlayBadge"),
     pauseTitle: document.getElementById("pauseTitle"),
@@ -578,6 +582,7 @@
       // Progression & scoring
       level: 1,
       totalStages: CONFIG.STAGES.length,
+      unlockedStage: loadUnlockedStage(),
       score: 0,
       lives: 3,
       maxLives: 3,
@@ -823,6 +828,10 @@
     }
 
     GAME_STATE.level = stageCfg.stage;
+    if (stageCfg.stage > GAME_STATE.unlockedStage) {
+      GAME_STATE.unlockedStage = stageCfg.stage;
+      saveUnlockedStage(GAME_STATE.unlockedStage);
+    }
     GAME_STATE.watch.targetAngleDeg = stageCfg.requiredAngleDeg;
     GAME_STATE.watch.targetToleranceDeg = stageCfg.toleranceDeg;
     GAME_STATE.escapement.requiredPallet = stageCfg.requiredPallet;
@@ -1547,6 +1556,11 @@
       return;
     }
 
+    if (code === "KeyL") {
+      if (!event.repeat) openLevelSelect();
+      return;
+    }
+
     if (code === "KeyO") {
       if (!event.repeat) {
         GAME_STATE.debug = !GAME_STATE.debug;
@@ -1772,11 +1786,68 @@
     DOM.canvas.addEventListener("contextmenu", handleContextMenu);
 
     DOM.btnPause.addEventListener("click", () => togglePause());
+    if (DOM.btnLevels) DOM.btnLevels.addEventListener("click", () => openLevelSelect());
+    if (DOM.btnCloseLevels) DOM.btnCloseLevels.addEventListener("click", () => closeLevelSelect());
     DOM.btnResume.addEventListener("click", () => togglePause(false));
     DOM.btnReset.addEventListener("click", () => resetGame());
     DOM.btnOverlayReset.addEventListener("click", () => resetGame());
     DOM.btnPalletLeft.addEventListener("click", () => setActivePallet("left"));
     DOM.btnPalletRight.addEventListener("click", () => setActivePallet("right"));
+  }
+
+  function loadUnlockedStage() {
+    try {
+      const raw = window.localStorage && window.localStorage.getItem("g0741_unlocked");
+      const n = raw ? parseInt(raw, 10) : 1;
+      return clamp(Number.isFinite(n) ? n : 1, 1, CONFIG.STAGES.length);
+    } catch (_) {
+      return 1;
+    }
+  }
+
+  function saveUnlockedStage(stageNum) {
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem("g0741_unlocked", String(stageNum));
+      }
+    } catch (_) {
+      // Ignore storage errors in private browsing / headless mode
+    }
+  }
+
+  function openLevelSelect() {
+    if (!DOM.levelSelectOverlay || !DOM.levelGrid) return;
+    if (GAME_STATE.mode === "PLAYING") togglePause(true);
+    DOM.pauseOverlay.hidden = true;
+    DOM.levelSelectOverlay.hidden = false;
+    DOM.levelGrid.innerHTML = "";
+
+    for (let i = 1; i <= CONFIG.STAGES.length; i++) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "level-tile" + (i === GAME_STATE.level ? " is-current" : "");
+      btn.textContent = String(i).padStart(2, "0");
+      btn.disabled = i > GAME_STATE.unlockedStage;
+      btn.title = btn.disabled ? `Stage ${i} (Locked)` : `Play Stage ${i}`;
+      btn.addEventListener("click", () => {
+        closeLevelSelect();
+        GAME_STATE.mode = "PLAYING";
+        GAME_STATE.lives = GAME_STATE.maxLives;
+        loadStage(i - 1);
+        syncPauseOverlay();
+        syncHUD();
+      });
+      DOM.levelGrid.appendChild(btn);
+    }
+  }
+
+  function closeLevelSelect() {
+    if (DOM.levelSelectOverlay) DOM.levelSelectOverlay.hidden = true;
+    if (GAME_STATE.mode === "PAUSED") {
+      GAME_STATE.mode = "PLAYING";
+    }
+    syncPauseOverlay();
+    syncHUD();
   }
 
   /* ------------------------------------------------------------------------

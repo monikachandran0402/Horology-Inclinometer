@@ -21,7 +21,7 @@
       <header class="hud-panel hud-top-left">
         <div class="hud-title-row">
           <span class="hud-code">G0741</span>
-          <span class="hud-badge">PHASE 19</span>
+          <span class="hud-badge">PHASE 20</span>
         </div>
         <h1 class="hud-title">Horology Inclinometer</h1>
         <div class="hud-metrics-row">
@@ -88,6 +88,9 @@
         <div class="hud-controls">
           <button id="btnPause" class="hud-btn" type="button" title="Pause or resume (P)">
             Pause
+          </button>
+          <button id="btnLevels" class="hud-btn hud-btn-subtle" type="button" title="Select level (L)">
+            Levels
           </button>
           <button id="btnReset" class="hud-btn hud-btn-subtle" type="button" title="Reset state (R)">
             Reset
@@ -195,6 +198,21 @@
           <span><kbd>R</kbd> Reset</span>
         </div>
       </footer>
+    </div>
+
+    <!-- Clean Pause / Stage Complete / Game Over Overlay -->
+    <div id="levelSelectOverlay" class="pause-overlay" hidden>
+      <div class="pause-card level-select-card" role="dialog" aria-modal="true" aria-labelledby="levelSelectTitle">
+        <div class="hud-title-row pause-head">
+          <span class="hud-code">G0741</span>
+          <span class="hud-badge">20 STAGES</span>
+        </div>
+        <h2 id="levelSelectTitle" class="pause-title">Select Level</h2>
+        <div id="levelGrid" class="level-grid"></div>
+        <div class="pause-actions">
+          <button id="btnCloseLevels" class="hud-btn hud-btn-primary" type="button">Close</button>
+        </div>
+      </div>
     </div>
 
     <!-- Clean Pause / Stage Complete / Game Over Overlay -->
