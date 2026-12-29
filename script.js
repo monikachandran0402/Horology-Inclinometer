@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 8,
+    PHASE: 9,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -629,7 +629,7 @@
       dockLocalX: dockDir * CONFIG.ESCAPEMENT.LOAD_DOCK_X,
       localX: startDir * CONFIG.ESCAPEMENT.LOAD_START_X,
       localVel: 0,
-      radius: CONFIG.ESCAPEMENT.LOAD_RADIUS,
+      radius: stageCfg.stage === 2 ? 7.5 : CONFIG.ESCAPEMENT.LOAD_RADIUS,
       spinAngle: 0,
       worldX: 0,
       worldY: 0,
@@ -2705,6 +2705,11 @@
       drawTutorialBanner(ctx);
     }
 
+    // Phase 9: Level 2 required balanced angle & completion progress banner
+    if (GAME_STATE.level === 2) {
+      drawLevel2Banner(ctx);
+    }
+
     // Subtle gravity direction & 5-action shift flash ring inside watch
     drawGravityCompass(ctx);
 
@@ -4363,6 +4368,51 @@
     ctx.fillStyle = "#f2ead8";
     ctx.font = '600 10.5px "Segoe UI", system-ui, sans-serif';
     ctx.fillText(text, 0, 8);
+    ctx.restore();
+  }
+
+  function drawLevel2Banner(ctx) {
+    const load = GAME_STATE.load;
+    const esc = GAME_STATE.escapement;
+    const grav = GAME_STATE.gravity;
+    const totalSpan = Math.max(1, Math.abs(load.dockLocalX - load.startLocalX));
+    const travel = load.state === "DOCKED"
+      ? 1
+      : load.state === "ROLLING"
+        ? clamp(Math.abs(load.localX - load.startLocalX) / totalSpan, 0, 1)
+        : 0;
+    const progressPct = Math.round(clamp((esc.meter * 0.4 + travel * 0.6) * 100, 0, 100));
+    const reqStr = formatSignedAngle(GAME_STATE.watch.targetAngleDeg);
+
+    ctx.save();
+    ctx.translate(0, -288);
+    ctx.fillStyle = "rgba(12, 14, 19, 0.86)";
+    roundRectPath(ctx, -182, -23, 364, 46, 8);
+    ctx.fill();
+    ctx.strokeStyle = progressPct >= 100 ? "#57c49a" : "#f3d594";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.fillStyle = "#f3d594";
+    ctx.font = '700 9px "Consolas", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      `LEVEL 2 · REQ ${reqStr} · PROGRESS ${progressPct}% · SHIFT IN ${grav.actionsRemaining}`,
+      0,
+      -8
+    );
+
+    // Compact progress bar inside banner
+    ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+    roundRectPath(ctx, -148, 4, 296, 8, 4);
+    ctx.fill();
+    if (progressPct > 0) {
+      ctx.fillStyle = progressPct >= 100 ? "#57c49a" : "#f2a93b";
+      roundRectPath(ctx, -148, 4, Math.max(8, (296 * progressPct) / 100), 8, 4);
+      ctx.fill();
+    }
+
     ctx.restore();
   }
 
