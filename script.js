@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 13,
+    PHASE: 14,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -237,6 +237,15 @@
         startSide: "right",
         initialLeftBob: -0.44,
         initialRightBob: 0.80,
+      },
+      {
+        stage: 7,
+        requiredAngleDeg: 18.0,
+        toleranceDeg: 2.4,
+        requiredPallet: "right",
+        startSide: "left",
+        initialLeftBob: -0.78,
+        initialRightBob: 0.40,
       },
     ]),
 
@@ -620,6 +629,7 @@
       platforms,
       switchbacks: buildSwitchbacks(),
       coils: buildMainspringCoils(),
+      gearBridge: buildGearBridge(),
       jewels,
       motes: buildAmbientMotes(34),
       sparks: [],
@@ -1119,6 +1129,14 @@
       warning: false,
       hitCooldown: 0,
     }));
+  }
+
+  function buildGearBridge() {
+    return [
+      { id: "gb_left", cx: -124, cy: 132, x: -124, y: 132, w: 68, h: 12, ampY: 16, speed: 1.5, phase: 0, spin: 0, angle: 0 },
+      { id: "gb_mid", cx: 0, cy: 118, x: 0, y: 118, w: 72, h: 12, ampY: 18, speed: 1.5, phase: 2.1, spin: 0, angle: 0 },
+      { id: "gb_right", cx: 124, cy: 132, x: 124, y: 132, w: 68, h: 12, ampY: 16, speed: 1.5, phase: 4.2, spin: 0, angle: 0 },
+    ];
   }
 
   /**
@@ -1656,11 +1674,22 @@
 
     updateWatchMechanics(dt);
     updateGears(dt);
+    updateGearBridge(dt);
     updatePlayer(dt);
     updateMainspringCoils(dt);
     updateJewels();
     updateMotes(dt);
     updateSparks(dt);
+  }
+
+  function updateGearBridge(dt) {
+    if (GAME_STATE.level !== 7 || !GAME_STATE.gearBridge) return;
+    const t = GAME_STATE.elapsedTime;
+    for (let i = 0; i < GAME_STATE.gearBridge.length; i++) {
+      const gb = GAME_STATE.gearBridge[i];
+      gb.y = gb.cy + Math.sin(t * gb.speed + gb.phase) * gb.ampY;
+      gb.spin += dt * (i % 2 === 0 ? 1.8 : -1.8);
+    }
   }
 
   function updateMainspringCoils(dt) {
@@ -2233,6 +2262,19 @@
         }
       }
 
+      // Level 7: Moving rotating gear bridge solid platform collisions
+      if (GAME_STATE.level === 7 && GAME_STATE.gearBridge) {
+        for (let i = 0; i < GAME_STATE.gearBridge.length; i++) {
+          const gb = GAME_STATE.gearBridge[i];
+          const hit = resolveAxisAlignedPlatformCollision(p, gb, grav);
+          if (hit && hit.type === "ground") {
+            subGrounded = true;
+            subPlatformId = gb.id;
+            subNormal = hit.normal;
+          }
+        }
+      }
+
       // Solid lower chassis deck at FLOOR_Y (acts as floor when gravity is Down, wall/ceiling otherwise)
       const floorHit = resolveLowerDeckCollision(p, grav);
       if (floorHit) {
@@ -2782,6 +2824,12 @@
     if (GAME_STATE.level === 6) {
       drawLevel6Sections(ctx);
       drawLevel6Banner(ctx);
+    }
+
+    // Phase 14: Level 7 rotating gear bridge platforms & status banner
+    if (GAME_STATE.level === 7) {
+      drawLevel7GearBridge(ctx);
+      drawLevel7Banner(ctx);
     }
 
     // Subtle gravity direction & 5-action shift flash ring inside watch
@@ -4726,6 +4774,74 @@
     ctx.font = '600 10px "Consolas", monospace';
     ctx.fillText(
       `PALLET A · SHIFT IN ${grav.actionsRemaining} · ADJUST BETWEEN SECTIONS`,
+      0,
+      9
+    );
+    ctx.restore();
+  }
+
+  function drawLevel7GearBridge(ctx) {
+    const bridge = GAME_STATE.gearBridge;
+    if (!bridge) return;
+    ctx.save();
+    for (let i = 0; i < bridge.length; i++) {
+      const gb = bridge[i];
+      // Rotating decorative gear wheel underneath each moving deck
+      ctx.save();
+      ctx.translate(gb.x, gb.y + 8);
+      ctx.rotate(gb.spin);
+      ctx.strokeStyle = "rgba(243, 213, 148, 0.55)";
+      ctx.lineWidth = 4;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 22, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // Solid moving brass bridge platform
+      const g = ctx.createLinearGradient(gb.x, gb.y - 6, gb.x, gb.y + 6);
+      g.addColorStop(0, "#f5da9a");
+      g.addColorStop(0.5, "#bc8b3d");
+      g.addColorStop(1, "#5c3d13");
+      ctx.fillStyle = g;
+      roundRectPath(ctx, gb.x - gb.w * 0.5, gb.y - gb.h * 0.5, gb.w, gb.h, 3);
+      ctx.fill();
+      ctx.strokeStyle = "#2b1b08";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      // Emerald stability strip
+      ctx.fillStyle = "rgba(87, 196, 154, 0.72)";
+      ctx.fillRect(gb.x - gb.w * 0.5 + 5, gb.y - gb.h * 0.5 + 1.5, gb.w - 10, 2);
+    }
+    ctx.restore();
+  }
+
+  function drawLevel7Banner(ctx) {
+    const grav = GAME_STATE.gravity;
+    ctx.save();
+    ctx.translate(0, -288);
+    ctx.fillStyle = "rgba(12, 14, 19, 0.9)";
+    roundRectPath(ctx, -198, -23, 396, 46, 8);
+    ctx.fill();
+    ctx.strokeStyle = "#57c49a";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.fillStyle = "#57c49a";
+    ctx.font = '700 9px "Consolas", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      `LEVEL 7 · ROTATING GEAR BRIDGE · REQ ${formatSignedAngle(GAME_STATE.watch.targetAngleDeg)}`,
+      0,
+      -8
+    );
+    ctx.fillStyle = "#f2ead8";
+    ctx.font = '600 10px "Consolas", monospace';
+    ctx.fillText(
+      `STABILITY ${GAME_STATE.balance.percent}%   ·   SHIFT IN ${grav.actionsRemaining}   ·   PALLET B`,
       0,
       9
     );
