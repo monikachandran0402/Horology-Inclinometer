@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 15,
+    PHASE: 16,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -255,6 +255,15 @@
         startSide: "right",
         initialLeftBob: -0.42,
         initialRightBob: 0.84,
+      },
+      {
+        stage: 9,
+        requiredAngleDeg: 20.0,
+        toleranceDeg: 2.2,
+        requiredPallet: "right",
+        startSide: "left",
+        initialLeftBob: -0.82,
+        initialRightBob: 0.36,
       },
     ]),
 
@@ -2847,6 +2856,12 @@
       drawLevel8Banner(ctx);
     }
 
+    // Phase 16: Level 9 mechanical labyrinth with balance checkpoints
+    if (GAME_STATE.level === 9) {
+      drawLevel9Labyrinth(ctx);
+      drawLevel9Banner(ctx);
+    }
+
     // Subtle gravity direction & 5-action shift flash ring inside watch
     drawGravityCompass(ctx);
 
@@ -4929,6 +4944,74 @@
     ctx.font = '600 10px "Consolas", monospace';
     ctx.fillText(
       `PALLET A   ·   SHIFT IN ${grav.actionsRemaining}   ·   STABILITY ${GAME_STATE.balance.percent}%`,
+      0,
+      9
+    );
+    ctx.restore();
+  }
+
+  function drawLevel9Labyrinth(ctx) {
+    const pulse = 0.55 + Math.sin(GAME_STATE.elapsedTime * 5) * 0.35;
+    const cps = [
+      { x: -124, y: 120, label: "CP 1" },
+      { x: 0, y: 66, label: "CP 2" },
+      { x: 124, y: 120, label: "CP 3" },
+    ];
+    ctx.save();
+    // Interconnected labyrinth link lines between balance checkpoints
+    ctx.strokeStyle = "rgba(243, 213, 148, 0.38)";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.moveTo(cps[0].x, cps[0].y);
+    ctx.lineTo(cps[1].x, cps[1].y);
+    ctx.lineTo(cps[2].x, cps[2].y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    for (let i = 0; i < cps.length; i++) {
+      const cp = cps[i];
+      ctx.fillStyle = `rgba(87, 196, 154, ${0.18 + pulse * 0.14})`;
+      ctx.beginPath();
+      ctx.arc(cp.x, cp.y, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(87, 196, 154, ${0.7 + pulse * 0.3})`;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = "#d6ffe9";
+      ctx.font = '700 8px "Consolas", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(cp.label, cp.x, cp.y);
+    }
+    ctx.restore();
+  }
+
+  function drawLevel9Banner(ctx) {
+    const grav = GAME_STATE.gravity;
+    const isWarn = grav.actionsRemaining <= 2;
+    ctx.save();
+    ctx.translate(0, -288);
+    ctx.fillStyle = "rgba(12, 14, 19, 0.9)";
+    roundRectPath(ctx, -200, -23, 400, 46, 8);
+    ctx.fill();
+    ctx.strokeStyle = isWarn ? "#ff7296" : "#f3d594";
+    ctx.lineWidth = isWarn ? 2.0 : 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = isWarn ? "#ff7296" : "#f3d594";
+    ctx.font = '700 9px "Consolas", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      `LEVEL 9 · LABYRINTH · REQ ${formatSignedAngle(GAME_STATE.watch.targetAngleDeg)} · ±2.2°`,
+      0,
+      -8
+    );
+    ctx.fillStyle = "#f2ead8";
+    ctx.font = '600 10px "Consolas", monospace';
+    ctx.fillText(
+      `PALLET B · CHECKPOINTS ACTIVE · SHIFT IN ${grav.actionsRemaining}`,
       0,
       9
     );
