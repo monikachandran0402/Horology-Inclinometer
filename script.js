@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 14,
+    PHASE: 15,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -246,6 +246,15 @@
         startSide: "left",
         initialLeftBob: -0.78,
         initialRightBob: 0.40,
+      },
+      {
+        stage: 8,
+        requiredAngleDeg: -19.0,
+        toleranceDeg: 2.3,
+        requiredPallet: "left",
+        startSide: "right",
+        initialLeftBob: -0.42,
+        initialRightBob: 0.84,
       },
     ]),
 
@@ -2832,6 +2841,12 @@
       drawLevel7Banner(ctx);
     }
 
+    // Phase 15: Level 8 animated pendulum & timing-based narrow pathway banner
+    if (GAME_STATE.level === 8) {
+      drawLevel8Pendulum(ctx);
+      drawLevel8Banner(ctx);
+    }
+
     // Subtle gravity direction & 5-action shift flash ring inside watch
     drawGravityCompass(ctx);
 
@@ -4842,6 +4857,78 @@
     ctx.font = '600 10px "Consolas", monospace';
     ctx.fillText(
       `STABILITY ${GAME_STATE.balance.percent}%   ·   SHIFT IN ${grav.actionsRemaining}   ·   PALLET B`,
+      0,
+      9
+    );
+    ctx.restore();
+  }
+
+  function drawLevel8Pendulum(ctx) {
+    const t = GAME_STATE.elapsedTime;
+    const swing = Math.sin(t * 2.1) * 0.46;
+    const inWindow = Math.abs(swing) < 0.14;
+    const len = 185;
+
+    ctx.save();
+    ctx.translate(0, -148);
+    ctx.rotate(swing);
+
+    // Brass pendulum rod
+    ctx.strokeStyle = inWindow ? "#57c49a" : "rgba(243, 213, 148, 0.72)";
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, len);
+    ctx.stroke();
+
+    // Heavy antique brass pendulum bob
+    const g = ctx.createRadialGradient(-6, len - 6, 3, 0, len, 22);
+    g.addColorStop(0, "#fff0c4");
+    g.addColorStop(0.5, inWindow ? "#57c49a" : "#c89644");
+    g.addColorStop(1, "#4e3310");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, len, 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#2b1b08";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Center jewel dot
+    drawRubyBearing(ctx, 0, len, 4.5);
+    ctx.restore();
+  }
+
+  function drawLevel8Banner(ctx) {
+    const swing = Math.sin(GAME_STATE.elapsedTime * 2.1) * 0.46;
+    const open = Math.abs(swing) < 0.14;
+    const grav = GAME_STATE.gravity;
+
+    ctx.save();
+    ctx.translate(0, -288);
+    ctx.fillStyle = "rgba(12, 14, 19, 0.9)";
+    roundRectPath(ctx, -198, -23, 396, 46, 8);
+    ctx.fill();
+    ctx.strokeStyle = open ? "#57c49a" : "#f2a93b";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.fillStyle = open ? "#57c49a" : "#f2a93b";
+    ctx.font = '700 9px "Consolas", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      open
+        ? "LEVEL 8 · PENDULUM ALIGNED — MOVE NOW!"
+        : `LEVEL 8 · TIMING PENDULUM · REQ ${formatSignedAngle(GAME_STATE.watch.targetAngleDeg)}`,
+      0,
+      -8
+    );
+
+    ctx.fillStyle = "#f2ead8";
+    ctx.font = '600 10px "Consolas", monospace';
+    ctx.fillText(
+      `PALLET A   ·   SHIFT IN ${grav.actionsRemaining}   ·   STABILITY ${GAME_STATE.balance.percent}%`,
       0,
       9
     );
