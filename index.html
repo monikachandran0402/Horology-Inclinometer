@@ -21,7 +21,7 @@
       <header class="hud-panel hud-top-left">
         <div class="hud-title-row">
           <span class="hud-code">G0741</span>
-          <span class="hud-badge">PHASE 02</span>
+          <span class="hud-badge">PHASE 03</span>
         </div>
         <h1 class="hud-title">Horology Inclinometer</h1>
         <div class="hud-metrics-row">
@@ -77,11 +77,11 @@
         </div>
       </aside>
 
-      <!-- Bottom Left: Inclinometer Readout & Spirit Level -->
-      <section class="hud-panel hud-bottom-left" aria-label="Inclinometer gauge">
+      <!-- Bottom Left: Inclinometer Readout, Spirit Level & Dual Plumb Bobs -->
+      <section class="hud-panel hud-bottom-left" aria-label="Inclinometer and plumb bob balance gauge">
         <div class="hud-inclinometer-head">
           <span class="hud-label">Inclinometer</span>
-          <span id="hudTiltStatus" class="hud-status-pill is-level">LEVEL</span>
+          <span id="hudTiltStatus" class="hud-status-pill is-level">BALANCED</span>
         </div>
         <div class="hud-tilt-readout">
           <span id="hudAngle" class="hud-value-lg hud-mono">+00.0°</span>
@@ -95,6 +95,34 @@
           <span>-45°</span>
           <span>0°</span>
           <span>+45°</span>
+        </div>
+
+        <!-- Dual Plumb Bob Balance Status -->
+        <div class="hud-bobs-section">
+          <div class="hud-bobs-grid">
+            <div class="hud-bob-card" id="hudBobLeftCard">
+              <div class="hud-bob-head">
+                <span class="hud-bob-name hud-bob-left">L-BOB</span>
+                <span id="hudBobLeftPos" class="hud-bob-val hud-mono">-82%</span>
+              </div>
+              <div class="hud-bob-track" aria-hidden="true">
+                <div id="hudBobLeftFill" class="hud-bob-fill is-left" style="width: 77%;"></div>
+              </div>
+            </div>
+            <div class="hud-bob-card" id="hudBobRightCard">
+              <div class="hud-bob-head">
+                <span class="hud-bob-name hud-bob-right">R-BOB</span>
+                <span id="hudBobRightPos" class="hud-bob-val hud-mono">+54%</span>
+              </div>
+              <div class="hud-bob-track" aria-hidden="true">
+                <div id="hudBobRightFill" class="hud-bob-fill is-right" style="width: 41%;"></div>
+              </div>
+            </div>
+          </div>
+          <div class="hud-torque-row">
+            <span class="hud-label">Balance</span>
+            <span id="hudBalanceText" class="hud-torque-val hud-mono">Δ -0.28 · LEFT HEAVY</span>
+          </div>
         </div>
       </section>
 
@@ -115,8 +143,10 @@
         <div class="hud-legend" aria-label="Controls">
           <span><kbd>A</kbd><kbd>D</kbd>/<kbd>←</kbd><kbd>→</kbd> Move</span>
           <span><kbd>W</kbd>/<kbd>↑</kbd>/<kbd>Space</kbd> Jump</span>
-          <span><kbd>Mouse</kbd> Drag Move · R-Click Jump</span>
-          <span><kbd>Q</kbd><kbd>E</kbd> Tilt</span>
+          <span><kbd>Z</kbd><kbd>X</kbd> L-Bob</span>
+          <span><kbd>C</kbd><kbd>V</kbd> R-Bob</span>
+          <span><kbd>Q</kbd><kbd>E</kbd> Trim</span>
+          <span><kbd>Drag</kbd> Bob</span>
           <span><kbd>P</kbd> Pause</span>
           <span><kbd>R</kbd> Reset</span>
         </div>
