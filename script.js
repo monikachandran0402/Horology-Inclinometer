@@ -1,5 +1,5 @@
 /* ==========================================================================
-   G0741: Horology Inclinometer — Phase 5 90° Clockwise Gravity Shift Mechanic
+   G0741: Horology Inclinometer — Phase 6 Steep Switchback Pathways & Sprites
    HTML5 Canvas · Pure CSS · Vanilla JavaScript (Zero External Engines)
    --------------------------------------------------------------------------
    Sections:
@@ -9,8 +9,8 @@
      4. Factories & Stage/Reset Lifecycle
      5. DPR-Aware Canvas Sizing & Coordinate Mapping
      6. Input Controller (Keyboard + Mouse Drag + Pallet Click)
-     7. Sub-Stepped 4-Way Gravity Physics, Plumb Bob Torque & Collisions
-     8. Procedural Pocket Watch, Gravity Compass, Pallets & Entity Renderer
+     7. Sub-Stepped 4-Way Gravity Physics, Switchback Sprite Collisions & Load
+     8. Procedural Pocket Watch, Switchback Pathways, Gravity Compass & Renderer
      9. Diffed HUD Synchronizer
     10. Main requestAnimationFrame Game Loop & Boot
    ========================================================================== */
@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 5,
+    PHASE: 6,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -87,6 +87,21 @@
       BALANCED_TOL_DEG: 2.5,
       ADJUSTING_TOL_DEG: 12.0,
     }),
+
+    // Phase 6: Steep switchback pathways (horizontal, vertical & inclined 2D rails)
+    SWITCHBACK_SEGMENTS: Object.freeze([
+      // Upper-left horizontal entry ledge -> steep right-down incline
+      { id: "sb_top_l", x: -214, y: -154, w: 88, h: 12, angleDeg: 0, kind: "horizontal", dir: 1 },
+      { id: "sb_ramp_1", x: -136, y: -124, w: 96, h: 11, angleDeg: 28, kind: "inclined", dir: 1 },
+      // Vertical left guide shaft
+      { id: "sb_wall_l", x: -266, y: -32, w: 12, h: 108, angleDeg: 0, kind: "vertical", dir: 1 },
+      // Mid-right steep left-down switchback ramp -> horizontal catch
+      { id: "sb_ramp_2", x: 146, y: -54, w: 104, h: 11, angleDeg: -30, kind: "inclined", dir: -1 },
+      { id: "sb_wall_r", x: 266, y: -32, w: 12, h: 108, angleDeg: 0, kind: "vertical", dir: 1 },
+      // Lower switchback return ramps leading cleanly above lower_deck
+      { id: "sb_ramp_3", x: -146, y: 144, w: 102, h: 11, angleDeg: 26, kind: "inclined", dir: 1 },
+      { id: "sb_ramp_4", x: 146, y: 144, w: 102, h: 11, angleDeg: -26, kind: "inclined", dir: -1 },
+    ]),
 
     // Phase 5: 90° clockwise gravity shift every 5th successful player action
     GRAVITY_SHIFT: Object.freeze({
@@ -408,7 +423,22 @@
         respawnTimer: 0,
       },
 
-      // Phase 5: 90° clockwise gravity shift every 5th successful player action
+      // Phase 6: Steep switchback pathways (horizontal, vertical & inclined 2D rails)
+    SWITCHBACK_SEGMENTS: Object.freeze([
+      // Upper-left horizontal entry ledge -> steep right-down incline
+      { id: "sb_top_l", x: -214, y: -154, w: 88, h: 12, angleDeg: 0, kind: "horizontal", dir: 1 },
+      { id: "sb_ramp_1", x: -136, y: -124, w: 96, h: 11, angleDeg: 28, kind: "inclined", dir: 1 },
+      // Vertical left guide shaft
+      { id: "sb_wall_l", x: -266, y: -32, w: 12, h: 108, angleDeg: 0, kind: "vertical", dir: 1 },
+      // Mid-right steep left-down switchback ramp -> horizontal catch
+      { id: "sb_ramp_2", x: 146, y: -54, w: 104, h: 11, angleDeg: -30, kind: "inclined", dir: -1 },
+      { id: "sb_wall_r", x: 266, y: -32, w: 12, h: 108, angleDeg: 0, kind: "vertical", dir: 1 },
+      // Lower switchback return ramps leading cleanly above lower_deck
+      { id: "sb_ramp_3", x: -146, y: 144, w: 102, h: 11, angleDeg: 26, kind: "inclined", dir: 1 },
+      { id: "sb_ramp_4", x: 146, y: 144, w: 102, h: 11, angleDeg: -26, kind: "inclined", dir: -1 },
+    ]),
+
+    // Phase 5: 90° clockwise gravity shift every 5th successful player action
       gravity: {
         dirIndex: 0, // 0: Down, 1: Left, 2: Up, 3: Right
         gx: 0,
@@ -476,6 +506,7 @@
       // Scene entities
       gears: buildGearTrains(),
       platforms,
+      switchbacks: buildSwitchbacks(),
       jewels,
       motes: buildAmbientMotes(34),
       sparks: [],
@@ -954,6 +985,64 @@
       highlight: 0,
     }));
   }
+
+  function buildSwitchbacks() {
+    return CONFIG.SWITCHBACK_SEGMENTS.map((seg) => ({
+      ...seg,
+      angle: degToRad(seg.angleDeg),
+      highlight: 0,
+      type: "switchback",
+      style: seg.kind,
+    }));
+  }
+
+  /**
+   * Procedural offscreen sprite generator (zero external assets).
+   * Returns null safely in non-DOM headless environments.
+   */
+  function buildSprites() {
+    if (typeof document === "undefined" || typeof document.createElement !== "function") {
+      return { load: null };
+    }
+    const size = 40;
+    const c = document.createElement("canvas");
+    if (!c.getContext) return { load: null };
+    c.width = size;
+    c.height = size;
+    const sctx = c.getContext("2d");
+    const r = 14;
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+
+    const grad = sctx.createRadialGradient(cx - 4, cy - 4, 2, cx, cy, r);
+    grad.addColorStop(0, "#fff8dc");
+    grad.addColorStop(0.45, "#f0b94b");
+    grad.addColorStop(0.85, "#9c681c");
+    grad.addColorStop(1, "#472c08");
+    sctx.fillStyle = grad;
+    sctx.beginPath();
+    sctx.arc(cx, cy, r, 0, Math.PI * 2);
+    sctx.fill();
+    sctx.strokeStyle = "#2b1b08";
+    sctx.lineWidth = 1.6;
+    sctx.stroke();
+
+    // Crisp engraved cross-meridian on sprite
+    sctx.strokeStyle = "rgba(255, 248, 224, 0.6)";
+    sctx.lineWidth = 1.4;
+    sctx.beginPath();
+    sctx.moveTo(cx - r + 3, cy);
+    sctx.lineTo(cx + r - 3, cy);
+    sctx.stroke();
+    sctx.fillStyle = "#2b1b08";
+    sctx.beginPath();
+    sctx.arc(cx, cy, 2.4, 0, Math.PI * 2);
+    sctx.fill();
+
+    return { load: c, loadRadius: r };
+  }
+
+  const SPRITES = buildSprites();
 
   function buildJewels() {
     return CONFIG.JEWEL_BLUEPRINTS.map((bp, idx) => ({
@@ -1711,6 +1800,24 @@
       const hitFloor = load.worldY >= CONFIG.WATCH.FLOOR_Y - load.radius;
       const hitRim = dist >= maxLoadDist;
 
+      // Sprite-based circle-vs-OBB collision against steep switchback pathways
+      if (GAME_STATE.switchbacks) {
+        for (let i = 0; i < GAME_STATE.switchbacks.length; i++) {
+          const seg = GAME_STATE.switchbacks[i];
+          const hit = checkSpriteCircleVsOBB(load.worldX, load.worldY, load.radius, seg);
+          if (hit) {
+            load.worldX += hit.nx * hit.pen;
+            load.worldY += hit.ny * hit.pen;
+            const vn = load.vx * hit.nx + load.vy * hit.ny;
+            if (vn < 0) {
+              load.vx -= 1.28 * vn * hit.nx;
+              load.vy -= 1.28 * vn * hit.ny;
+              seg.highlight = 1.0;
+            }
+          }
+        }
+      }
+
       if (hitFloor || hitRim) {
         if (hitFloor) {
           load.worldY = CONFIG.WATCH.FLOOR_Y - load.radius;
@@ -1910,6 +2017,26 @@
             const headY = p.y - gy * p.height;
             spawnSparkBurst(headX, headY, CONFIG.PALETTE.brassBright, 4);
             pl.highlight = 0.7;
+          }
+        }
+      }
+
+      // Check switchback pathways (horizontal, vertical & inclined solid rails)
+      if (GAME_STATE.switchbacks) {
+        for (let i = 0; i < GAME_STATE.switchbacks.length; i++) {
+          const seg = GAME_STATE.switchbacks[i];
+          seg.highlight = Math.max(0, seg.highlight - subDt * 2.2);
+          const hit = seg.angle
+            ? resolveRotatedPlatformCollision(p, seg, grav)
+            : resolveAxisAlignedPlatformCollision(p, seg, grav);
+          if (hit && hit.type === "ground") {
+            subGrounded = true;
+            subPlatformId = seg.id;
+            subNormal = hit.normal;
+            if (!wasGrounded && preStepGravVel > 180) {
+              hardLanded = true;
+              seg.highlight = 1;
+            }
           }
         }
       }
@@ -2143,6 +2270,54 @@
     return { type: "side", normal: { x: best.nx, y: best.ny } };
   }
 
+  /**
+   * Sprite-based circle-vs-OBB collision test used for the guided load sprite
+   * colliding with horizontal, vertical, and steep inclined switchback segments.
+   */
+  function checkSpriteCircleVsOBB(cx, cy, r, box) {
+    const hw = box.w * 0.5;
+    const hh = box.h * 0.5;
+    const cos = Math.cos(box.angle || 0);
+    const sin = Math.sin(box.angle || 0);
+    const dx = cx - box.x;
+    const dy = cy - box.y;
+    const lx = dx * cos + dy * sin;
+    const ly = -dx * sin + dy * cos;
+
+    const clx = clamp(lx, -hw, hw);
+    const cly = clamp(ly, -hh, hh);
+    let nxL = lx - clx;
+    let nyL = ly - cly;
+    const dist = Math.hypot(nxL, nyL);
+
+    if (dist >= r) return null;
+
+    let pen = 0;
+    if (dist < 1e-6) {
+      const penX = hw - Math.abs(lx);
+      const penY = hh - Math.abs(ly);
+      if (penY <= penX) {
+        nxL = 0;
+        nyL = ly < 0 ? -1 : 1;
+        pen = penY + r;
+      } else {
+        nxL = lx < 0 ? -1 : 1;
+        nyL = 0;
+        pen = penX + r;
+      }
+    } else {
+      pen = r - dist;
+      nxL /= dist;
+      nyL /= dist;
+    }
+
+    return {
+      pen,
+      nx: nxL * cos - nyL * sin,
+      ny: nxL * sin + nyL * cos,
+    };
+  }
+
   function resolveLowerDeckCollision(p, grav) {
     const box = getPlayerCapsuleBounds(p, grav);
     const floorY = CONFIG.WATCH.FLOOR_Y;
@@ -2344,6 +2519,9 @@
 
     // Solid lower chassis deck (floor boundary at bottom of watch chamber)
     drawLowerChassisDeck(ctx);
+
+    // Phase 6: Steep switchback pathways (horizontal, vertical & inclined rails)
+    drawSwitchbackPathways(ctx);
 
     // Escapement pallet inclinometer arc, rotating indicator & two pallet stones
     drawEscapementMechanism(ctx);
@@ -3435,6 +3613,86 @@
     ctx.restore();
   }
 
+  function drawSwitchbackPathways(ctx) {
+    const segs = GAME_STATE.switchbacks;
+    if (!segs) return;
+    const t = GAME_STATE.elapsedTime;
+
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.rotate(s.angle);
+
+      const hw = s.w * 0.5;
+      const hh = s.h * 0.5;
+
+      // Grounded drop shadow
+      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+      ctx.shadowBlur = 7;
+      ctx.shadowOffsetY = 3;
+
+      // Distinct metallic brass/steel finish per orientation
+      const grad = ctx.createLinearGradient(0, -hh, 0, hh);
+      if (s.kind === "vertical") {
+        grad.addColorStop(0, "#4f6d92");
+        grad.addColorStop(0.5, "#283952");
+        grad.addColorStop(1, "#16202f");
+      } else if (s.kind === "inclined") {
+        grad.addColorStop(0, "#f2cf88");
+        grad.addColorStop(0.45, "#b98434");
+        grad.addColorStop(1, "#5c3c13");
+      } else {
+        grad.addColorStop(0, "#e7c377");
+        grad.addColorStop(0.5, "#a87830");
+        grad.addColorStop(1, "#4e3310");
+      }
+
+      roundRectPath(ctx, -hw, -hh, s.w, s.h, 3.5);
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.shadowColor = "transparent";
+      ctx.lineWidth = 1.3;
+      ctx.strokeStyle = s.highlight > 0.1 ? "#ffe9a8" : "#241708";
+      ctx.stroke();
+
+      // Clear visual indicators: animated emerald guide chevrons on horizontal & inclined paths
+      if (s.kind !== "vertical") {
+        const pulse = 0.55 + Math.sin(t * 4.5 + i) * 0.35;
+        ctx.strokeStyle = `rgba(87, 196, 154, ${pulse})`;
+        ctx.lineWidth = 1.6;
+        const shift = ((t * 26) % 24) * s.dir;
+        for (let cx = -hw + 18; cx <= hw - 18; cx += 24) {
+          const px = cx + (shift * 0.35);
+          if (Math.abs(px) > hw - 10) continue;
+          ctx.beginPath();
+          ctx.moveTo(px - 4 * s.dir, -3);
+          ctx.lineTo(px + 2 * s.dir, 0);
+          ctx.lineTo(px - 4 * s.dir, 3);
+          ctx.stroke();
+        }
+        // Amber caution end-stops marking steep switchback hairpins
+        ctx.fillStyle = "#f2a93b";
+        ctx.fillRect(-hw + 2, -hh + 1.5, 4, s.h - 3);
+        ctx.fillRect(hw - 6, -hh + 1.5, 4, s.h - 3);
+      } else {
+        // Ruby & brass guide dots down vertical chute walls
+        const pulse = 0.55 + Math.sin(t * 4 + i) * 0.35;
+        ctx.fillStyle = `rgba(242, 169, 59, ${pulse})`;
+        for (let cy = -hh + 16; cy <= hh - 16; cy += 20) {
+          ctx.beginPath();
+          ctx.arc(0, cy, 2.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = "#d93860";
+        ctx.fillRect(-hw + 2, -hh + 2, s.w - 4, 4);
+        ctx.fillRect(-hw + 2, hh - 6, s.w - 4, 4);
+      }
+
+      ctx.restore();
+    }
+  }
+
   function drawEscapementMechanism(ctx) {
     const beam = GAME_STATE.platforms.find((pl) => pl.id === "inclinometer_beam");
     const cx = beam ? beam.x : 0;
@@ -3676,9 +3934,17 @@
       ctx.restore();
     }
 
-    // 3. Gleaming golden chronometer sphere load
+    // 3. Gleaming golden chronometer sphere load (uses procedural sprite when available)
     ctx.save();
     ctx.translate(load.worldX, load.worldY);
+
+    if (SPRITES.load && load.state !== "DOCKED" && load.state !== "FALLING") {
+      ctx.rotate(load.spinAngle);
+      const drawSize = load.radius * 2.7;
+      ctx.drawImage(SPRITES.load, -drawSize * 0.5, -drawSize * 0.5, drawSize, drawSize);
+      ctx.restore();
+      return;
+    }
 
     ctx.shadowColor = load.state === "DOCKED" ? "rgba(87, 196, 154, 0.75)" : "rgba(0, 0, 0, 0.6)";
     ctx.shadowBlur = load.state === "DOCKED" ? 14 : 8;
