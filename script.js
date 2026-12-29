@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 18,
+    PHASE: 19,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -318,6 +318,51 @@
         startSide: "left",
         initialLeftBob: -0.88,
         initialRightBob: 0.30,
+      },
+      {
+        stage: 16,
+        requiredAngleDeg: -27.5,
+        toleranceDeg: 1.5,
+        requiredPallet: "left",
+        startSide: "right",
+        initialLeftBob: -0.30,
+        initialRightBob: 0.90,
+      },
+      {
+        stage: 17,
+        requiredAngleDeg: 28.0,
+        toleranceDeg: 1.4,
+        requiredPallet: "right",
+        startSide: "left",
+        initialLeftBob: -0.90,
+        initialRightBob: 0.28,
+      },
+      {
+        stage: 18,
+        requiredAngleDeg: -28.5,
+        toleranceDeg: 1.4,
+        requiredPallet: "left",
+        startSide: "right",
+        initialLeftBob: -0.28,
+        initialRightBob: 0.92,
+      },
+      {
+        stage: 19,
+        requiredAngleDeg: 29.0,
+        toleranceDeg: 1.3,
+        requiredPallet: "right",
+        startSide: "left",
+        initialLeftBob: -0.92,
+        initialRightBob: 0.26,
+      },
+      {
+        stage: 20,
+        requiredAngleDeg: -30.0,
+        toleranceDeg: 1.2,
+        requiredPallet: "left",
+        startSide: "right",
+        initialLeftBob: -0.26,
+        initialRightBob: 0.94,
       },
     ]),
 
@@ -2923,10 +2968,18 @@
     }
 
     // Phase 18: Levels 11-15 master horology stages (combine rotating gears, pendulum, coils & bridge)
-    if (GAME_STATE.level >= 11) {
+    if (GAME_STATE.level >= 11 && GAME_STATE.level <= 15) {
       if (GAME_STATE.level % 2 === 1) drawLevel8Pendulum(ctx);
       if (GAME_STATE.level >= 13) drawLevel10Escapement(ctx);
       drawAdvancedLevelBanner(ctx);
+    }
+
+    // Phase 19: Levels 16-20 limited visibility finale with Level 20 escape challenge
+    if (GAME_STATE.level >= 16) {
+      drawLevel8Pendulum(ctx);
+      drawLevel10Escapement(ctx);
+      drawLimitedVisibilityOverlay(ctx);
+      drawFinaleLevelBanner(ctx);
     }
 
     // Subtle gravity direction & 5-action shift flash ring inside watch
@@ -5178,6 +5231,62 @@
     ctx.textBaseline = "middle";
     ctx.fillText(
       `LEVEL ${lv}/15 · MASTER STAGE · REQ ${formatSignedAngle(GAME_STATE.watch.targetAngleDeg)} · ±${GAME_STATE.watch.targetToleranceDeg.toFixed(1)}°`,
+      0,
+      -8
+    );
+    ctx.fillStyle = "#f2ead8";
+    ctx.font = '600 10px "Consolas", monospace';
+    ctx.fillText(
+      `${reqPal}   ·   SHIFT IN ${grav.actionsRemaining}   ·   STABILITY ${GAME_STATE.balance.percent}%`,
+      0,
+      9
+    );
+    ctx.restore();
+  }
+
+  function drawLimitedVisibilityOverlay(ctx) {
+    const p = GAME_STATE.player;
+    const R = CONFIG.WATCH.DIAL_RADIUS;
+    const isFinal = GAME_STATE.level === 20;
+    const innerR = isFinal ? 105 : 138;
+    const outerR = isFinal ? 255 : 300;
+    ctx.save();
+    const g = ctx.createRadialGradient(p.x, p.y - 16, innerR, p.x, p.y - 16, outerR);
+    g.addColorStop(0, "rgba(0, 0, 0, 0)");
+    g.addColorStop(0.65, isFinal ? "rgba(6, 7, 10, 0.56)" : "rgba(6, 7, 10, 0.38)");
+    g.addColorStop(1, isFinal ? "rgba(4, 5, 8, 0.82)" : "rgba(4, 5, 8, 0.65)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawFinaleLevelBanner(ctx) {
+    const lv = GAME_STATE.level;
+    const esc = GAME_STATE.escapement;
+    const grav = GAME_STATE.gravity;
+    const reqPal = esc.requiredPallet === "left" ? "PALLET A" : "PALLET B";
+    const isFinal = lv === 20;
+    const accent = esc.angleAligned && esc.palletAligned ? "#57c49a" : isFinal ? "#ff7296" : "#f2a93b";
+
+    ctx.save();
+    ctx.translate(0, -288);
+    ctx.fillStyle = "rgba(12, 14, 19, 0.94)";
+    roundRectPath(ctx, -208, -23, 416, 46, 8);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = isFinal ? 2.2 : 1.8;
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    ctx.font = '700 9px "Consolas", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      isFinal
+        ? `★ LEVEL 20/20 · FINAL ESCAPE · REQ ${formatSignedAngle(GAME_STATE.watch.targetAngleDeg)} · ±1.2° ★`
+        : `LEVEL ${lv}/20 · LOW VISIBILITY · REQ ${formatSignedAngle(GAME_STATE.watch.targetAngleDeg)} · ±${GAME_STATE.watch.targetToleranceDeg.toFixed(1)}°`,
       0,
       -8
     );
