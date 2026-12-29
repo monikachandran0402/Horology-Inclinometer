@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 16,
+    PHASE: 17,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -264,6 +264,15 @@
         startSide: "left",
         initialLeftBob: -0.82,
         initialRightBob: 0.36,
+      },
+      {
+        stage: 10,
+        requiredAngleDeg: -22.0,
+        toleranceDeg: 2.0,
+        requiredPallet: "left",
+        startSide: "right",
+        initialLeftBob: -0.38,
+        initialRightBob: 0.88,
       },
     ]),
 
@@ -2862,6 +2871,12 @@
       drawLevel9Banner(ctx);
     }
 
+    // Phase 17: Level 10 grand finale broken escapement & completion animation
+    if (GAME_STATE.level === 10) {
+      drawLevel10Escapement(ctx);
+      drawLevel10Banner(ctx);
+    }
+
     // Subtle gravity direction & 5-action shift flash ring inside watch
     drawGravityCompass(ctx);
 
@@ -5012,6 +5027,77 @@
     ctx.font = '600 10px "Consolas", monospace';
     ctx.fillText(
       `PALLET B · CHECKPOINTS ACTIVE · SHIFT IN ${grav.actionsRemaining}`,
+      0,
+      9
+    );
+    ctx.restore();
+  }
+
+  function drawLevel10Escapement(ctx) {
+    const t = GAME_STATE.elapsedTime;
+    const restored = GAME_STATE.escapement.angleAligned && GAME_STATE.escapement.palletAligned;
+    const docked = GAME_STATE.load.state === "DOCKED" || GAME_STATE.mode === "COMPLETE";
+
+    ctx.save();
+    // Large fractured escapement ring framing the central puzzle
+    ctx.strokeStyle = restored || docked ? "rgba(87, 196, 154, 0.72)" : "rgba(217, 56, 96, 0.55)";
+    ctx.lineWidth = 4;
+    ctx.setLineDash(restored || docked ? [] : [24, 14]);
+    ctx.beginPath();
+    ctx.arc(0, 2, 134, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Special completion starburst animation when docked / restored
+    if (docked) {
+      const rPulse = 140 + Math.sin(t * 9) * 18;
+      ctx.strokeStyle = `rgba(243, 213, 148, ${0.7 + Math.sin(t * 8) * 0.25})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 2, rPulse, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let i = 0; i < 12; i++) {
+        const a = (i * Math.PI * 2) / 12 + t * 0.9;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * 124, 2 + Math.sin(a) * 124);
+        ctx.lineTo(Math.cos(a) * (rPulse + 26), 2 + Math.sin(a) * (rPulse + 26));
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawLevel10Banner(ctx) {
+    const restored = GAME_STATE.escapement.angleAligned && GAME_STATE.escapement.palletAligned;
+    const docked = GAME_STATE.load.state === "DOCKED";
+    const accent = docked ? "#57c49a" : restored ? "#57c49a" : "#ff7296";
+
+    ctx.save();
+    ctx.translate(0, -288);
+    ctx.fillStyle = "rgba(12, 14, 19, 0.92)";
+    roundRectPath(ctx, -204, -23, 408, 46, 8);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.0;
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    ctx.font = '700 9px "Consolas", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      docked
+        ? "★ ESCAPEMENT RESTORED — GRAND WATCH SYNCHRONIZED ★"
+        : `LEVEL 10 · BROKEN ESCAPEMENT · REQ ${formatSignedAngle(GAME_STATE.watch.targetAngleDeg)} · ±2.0°`,
+      0,
+      -8
+    );
+    ctx.fillStyle = "#f2ead8";
+    ctx.font = '600 10px "Consolas", monospace';
+    ctx.fillText(
+      docked
+        ? "COMPLETION ANIMATION ACTIVE"
+        : `PALLET A · SHIFT IN ${GAME_STATE.gravity.actionsRemaining} · RESTORE ALIGNMENT`,
       0,
       9
     );
