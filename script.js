@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 17,
+    PHASE: 18,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -273,6 +273,51 @@
         startSide: "right",
         initialLeftBob: -0.38,
         initialRightBob: 0.88,
+      },
+      {
+        stage: 11,
+        requiredAngleDeg: 23.0,
+        toleranceDeg: 1.9,
+        requiredPallet: "right",
+        startSide: "left",
+        initialLeftBob: -0.84,
+        initialRightBob: 0.34,
+      },
+      {
+        stage: 12,
+        requiredAngleDeg: -24.0,
+        toleranceDeg: 1.8,
+        requiredPallet: "left",
+        startSide: "right",
+        initialLeftBob: -0.34,
+        initialRightBob: 0.88,
+      },
+      {
+        stage: 13,
+        requiredAngleDeg: 25.0,
+        toleranceDeg: 1.7,
+        requiredPallet: "right",
+        startSide: "left",
+        initialLeftBob: -0.86,
+        initialRightBob: 0.32,
+      },
+      {
+        stage: 14,
+        requiredAngleDeg: -26.0,
+        toleranceDeg: 1.6,
+        requiredPallet: "left",
+        startSide: "right",
+        initialLeftBob: -0.32,
+        initialRightBob: 0.90,
+      },
+      {
+        stage: 15,
+        requiredAngleDeg: 27.0,
+        toleranceDeg: 1.5,
+        requiredPallet: "right",
+        startSide: "left",
+        initialLeftBob: -0.88,
+        initialRightBob: 0.30,
       },
     ]),
 
@@ -2877,6 +2922,13 @@
       drawLevel10Banner(ctx);
     }
 
+    // Phase 18: Levels 11-15 master horology stages (combine rotating gears, pendulum, coils & bridge)
+    if (GAME_STATE.level >= 11) {
+      if (GAME_STATE.level % 2 === 1) drawLevel8Pendulum(ctx);
+      if (GAME_STATE.level >= 13) drawLevel10Escapement(ctx);
+      drawAdvancedLevelBanner(ctx);
+    }
+
     // Subtle gravity direction & 5-action shift flash ring inside watch
     drawGravityCompass(ctx);
 
@@ -5098,6 +5150,41 @@
       docked
         ? "COMPLETION ANIMATION ACTIVE"
         : `PALLET A · SHIFT IN ${GAME_STATE.gravity.actionsRemaining} · RESTORE ALIGNMENT`,
+      0,
+      9
+    );
+    ctx.restore();
+  }
+
+  function drawAdvancedLevelBanner(ctx) {
+    const lv = GAME_STATE.level;
+    const esc = GAME_STATE.escapement;
+    const grav = GAME_STATE.gravity;
+    const reqPal = esc.requiredPallet === "left" ? "PALLET A" : "PALLET B";
+    const accent = esc.angleAligned && esc.palletAligned ? "#57c49a" : grav.actionsRemaining <= 2 ? "#ff7296" : "#f3d594";
+
+    ctx.save();
+    ctx.translate(0, -288);
+    ctx.fillStyle = "rgba(12, 14, 19, 0.92)";
+    roundRectPath(ctx, -204, -23, 408, 46, 8);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    ctx.font = '700 9px "Consolas", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      `LEVEL ${lv}/15 · MASTER STAGE · REQ ${formatSignedAngle(GAME_STATE.watch.targetAngleDeg)} · ±${GAME_STATE.watch.targetToleranceDeg.toFixed(1)}°`,
+      0,
+      -8
+    );
+    ctx.fillStyle = "#f2ead8";
+    ctx.font = '600 10px "Consolas", monospace';
+    ctx.fillText(
+      `${reqPal}   ·   SHIFT IN ${grav.actionsRemaining}   ·   STABILITY ${GAME_STATE.balance.percent}%`,
       0,
       9
     );
