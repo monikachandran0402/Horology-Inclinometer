@@ -1,0 +1,2306 @@
+/* ==========================================================================
+   G0741: Horology Inclinometer — Phase 1 Core Architecture
+   HTML5 Canvas · Pure CSS · Vanilla JavaScript (Zero External Engines)
+   --------------------------------------------------------------------------
+   Sections:
+     1. Configuration & Blueprints (CONFIG)
+     2. Custom Game State (GAME_STATE)
+     3. Cached DOM References
+     4. Factories & Reset Lifecycle
+     5. DPR-Aware Canvas Sizing & Coordinate Mapping
+     6. Input Controller
+     7. Fixed/Clamped Simulation Update
+     8. Procedural Pocket Watch & Entity Renderer
+     9. Diffed HUD Synchronizer
+    10. Main requestAnimationFrame Game Loop & Boot
+   ========================================================================== */
+
+(function () {
+  "use strict";
+
+  /* ------------------------------------------------------------------------
+     1. CONFIGURATION & BLUEPRINTS
+     ------------------------------------------------------------------------ */
+  const CONFIG = Object.freeze({
+    TITLE: "G0741: Horology Inclinometer",
+    PHASE: 1,
+    MAX_DT: 0.05, // seconds — protects physics against tab switches
+
+    // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
+    WATCH: Object.freeze({
+      OUTER_RADIUS: 424,
+      BEZEL_INNER_RADIUS: 378,
+      DIAL_RADIUS: 356,
+      INNER_PLAY_RADIUS: 344,
+      CROWN_OFFSET_Y: -456,
+      VIEW_PAD_X: 980,
+      VIEW_PAD_Y: 1025,
+      CENTER_OFFSET_Y: 51, // shifts watch down so the top bow ring stays unclipped
+      MAX_TILT_DEG: 45,
+      TILT_SPEED_DEG: 52,
+      TILT_RETURN_RATE: 3.4,
+      IDLE_SWAY_DEG: 0.75,
+      IDLE_SWAY_SPEED: 0.55,
+    }),
+
+    // Basic Phase 1 player physics constants (ready to expand in Phase 2)
+    PHYSICS: Object.freeze({
+      GRAVITY: 1180,
+      MOVE_ACCEL: 2200,
+      MAX_SPEED_X: 245,
+      GROUND_FRICTION: 1850,
+      AIR_DRAG: 420,
+      JUMP_VELOCITY: -565,
+      COYOTE_TIME: 0.1,
+    }),
+
+    // Horological color palette
+    PALETTE: Object.freeze({
+      obsidianDeep: "#090b0f",
+      obsidianMid: "#131720",
+      plateDark: "#1a1f29",
+      plateEdge: "#2a3140",
+      brassBright: "#f3d594",
+      brassMid: "#c79646",
+      brassDeep: "#6f4d1e",
+      copperMid: "#b16c42",
+      copperDeep: "#5a321b",
+      bronzeDark: "#4f402a",
+      steelBlue: "#5e7da3",
+      steelDark: "#253040",
+      ivory: "#f2e8d2",
+      rubyBright: "#ff7296",
+      rubyCore: "#c9204e",
+      rubyDeep: "#5e0e25",
+      emerald: "#57c49a",
+      amber: "#f2a93b",
+    }),
+
+    // Playable brass bridges / platforms inside the pocket watch
+    PLATFORM_BLUEPRINTS: Object.freeze([
+      {
+        id: "main_bridge",
+        label: "Balance Bridge",
+        x: 0,
+        y: 184,
+        w: 300,
+        h: 22,
+        type: "solid",
+        style: "main",
+        hasJewels: true,
+      },
+      {
+        id: "left_escapement",
+        label: "Left Escapement",
+        x: -206,
+        y: 92,
+        w: 146,
+        h: 17,
+        type: "oneway",
+        style: "bridge",
+        hasJewels: true,
+      },
+      {
+        id: "right_escapement",
+        label: "Right Escapement",
+        x: 206,
+        y: 92,
+        w: 146,
+        h: 17,
+        type: "oneway",
+        style: "bridge",
+        hasJewels: true,
+      },
+      {
+        id: "inclinometer_beam",
+        label: "Inclinometer Beam",
+        x: 0,
+        y: 2,
+        w: 228,
+        h: 16,
+        type: "inclinometer",
+        style: "pivot",
+        hasJewels: true,
+      },
+      {
+        id: "upper_left_plate",
+        label: "West Regulator",
+        x: -162,
+        y: -108,
+        w: 132,
+        h: 16,
+        type: "oneway",
+        style: "bridge",
+        hasJewels: false,
+      },
+      {
+        id: "upper_right_plate",
+        label: "East Regulator",
+        x: 162,
+        y: -108,
+        w: 132,
+        h: 16,
+        type: "oneway",
+        style: "bridge",
+        hasJewels: false,
+      },
+      {
+        id: "crown_perch",
+        label: "Crown Sanctuary",
+        x: 0,
+        y: -206,
+        w: 152,
+        h: 17,
+        type: "oneway",
+        style: "crown",
+        hasJewels: true,
+      },
+    ]),
+
+    // Collectible ruby jewel markers resting above key platforms
+    JEWEL_BLUEPRINTS: Object.freeze([
+      { id: "jewel_1", x: -206, y: 54, value: 250 },
+      { id: "jewel_2", x: 206, y: 54, value: 250 },
+      { id: "jewel_3", x: -162, y: -146, value: 250 },
+      { id: "jewel_4", x: 162, y: -146, value: 250 },
+    ]),
+  });
+
+  /* ------------------------------------------------------------------------
+     2. CUSTOM JAVASCRIPT GAME STATE (Single Source of Truth)
+     ------------------------------------------------------------------------ */
+  let GAME_STATE = createInitialState();
+
+  /* ------------------------------------------------------------------------
+     3. CACHED DOM REFERENCES
+     ------------------------------------------------------------------------ */
+  const DOM = {
+    canvas: document.getElementById("gameCanvas"),
+    ctx: document.getElementById("gameCanvas").getContext("2d"),
+    hudScore: document.getElementById("hudScore"),
+    hudJewels: document.getElementById("hudJewels"),
+    hudLevel: document.getElementById("hudLevel"),
+    hudTime: document.getElementById("hudTime"),
+    hudLives: document.getElementById("hudLives"),
+    hudIntegrityText: document.getElementById("hudIntegrityText"),
+    hudIntegrityBar: document.getElementById("hudIntegrityBar"),
+    hudAngle: document.getElementById("hudAngle"),
+    hudTargetAngle: document.getElementById("hudTargetAngle"),
+    hudTiltStatus: document.getElementById("hudTiltStatus"),
+    hudLevelBubble: document.getElementById("hudLevelBubble"),
+    hudMode: document.getElementById("hudMode"),
+    hudLoopDot: document.getElementById("hudLoopDot"),
+    hudFps: document.getElementById("hudFps"),
+    hudFrame: document.getElementById("hudFrame"),
+    btnPause: document.getElementById("btnPause"),
+    btnReset: document.getElementById("btnReset"),
+    btnResume: document.getElementById("btnResume"),
+    btnOverlayReset: document.getElementById("btnOverlayReset"),
+    pauseOverlay: document.getElementById("pauseOverlay"),
+  };
+
+  // Cache previous HUD strings to avoid redundant DOM writes
+  const HUD_CACHE = {};
+
+  // Runtime loop bookkeeping (separate from serializable GAME_STATE)
+  const LOOP = {
+    rafId: null,
+    lastTimestamp: 0,
+    fpsAccumTime: 0,
+    fpsFrameCount: 0,
+  };
+
+  /* ------------------------------------------------------------------------
+     4. FACTORIES & RESET LIFECYCLE
+     ------------------------------------------------------------------------ */
+  function createInitialState() {
+    const platforms = buildPlatforms();
+    const jewels = buildJewels();
+
+    return {
+      // Top-level lifecycle state
+      phase: CONFIG.PHASE,
+      mode: "PLAYING", // 'READY' | 'PLAYING' | 'PAUSED' | 'COMPLETE'
+      debug: false,
+
+      // Timing & loop telemetry
+      elapsedTime: 0,
+      deltaTime: 0,
+      frameCount: 0,
+      fps: 60,
+
+      // Progression & scoring
+      level: 1,
+      score: 0,
+      lives: 3,
+      maxLives: 3,
+      integrity: 100, // mainspring tension / stability (0-100)
+      jewelsCollected: 0,
+      jewelsTotal: jewels.length,
+
+      // Pocket watch & inclinometer state
+      watch: {
+        centerX: 0,
+        centerY: 0,
+        radius: CONFIG.WATCH.DIAL_RADIUS,
+        tiltAngleDeg: 0,
+        tiltVelocityDeg: 0,
+        targetAngleDeg: 0,
+        manualTiltActive: false,
+        balancePhase: 0,
+        secondHandAngle: 0,
+        minuteHandAngle: -0.95,
+        hourHandAngle: -2.15,
+      },
+
+      // Viewport / DPR transform state (updated on resize)
+      viewport: {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        dpr: Math.min(window.devicePixelRatio || 1, 2),
+        scale: 1,
+        offsetX: window.innerWidth * 0.5,
+        offsetY: window.innerHeight * 0.5,
+      },
+
+      // Input state flags
+      input: {
+        left: false,
+        right: false,
+        jump: false,
+        jumpBuffered: false,
+        tiltLeft: false,
+        tiltRight: false,
+      },
+
+      // Scene entities
+      gears: buildGearTrains(),
+      platforms,
+      jewels,
+      motes: buildAmbientMotes(34),
+      sparks: [],
+
+      // Player character (clockwork horologist automaton)
+      player: {
+        x: 0,
+        y: 173, // stands flush on top of main_bridge (184 - 11)
+        vx: 0,
+        vy: 0,
+        width: 24,
+        height: 40,
+        facing: 1,
+        grounded: true,
+        standingPlatformId: "main_bridge",
+        coyoteTimer: 0,
+        walkPhase: 0,
+        idlePhase: 0,
+        keyAngle: 0,
+        squashX: 1,
+        squashY: 1,
+      },
+    };
+  }
+
+  /**
+   * Builds mathematically meshed spur gear trains using exact pitch-circle
+   * center distances and tooth-phase alignment formulas.
+   */
+  function buildGearTrains() {
+    const gears = [];
+
+    function makeGear({
+      id,
+      layer,
+      x,
+      y,
+      teeth,
+      moduleSize,
+      omega,
+      initialAngle = 0,
+      spokes = 5,
+      palette = "brass",
+      hubRatio = 0.28,
+      hasRuby = false,
+      style = "spoked",
+    }) {
+      const pitchRadius = (teeth * moduleSize) * 0.5;
+      gears.push({
+        id,
+        layer, // 0 = deep backdrop, 1 = midground trains, 2 = foreground accents
+        x,
+        y,
+        teeth,
+        moduleSize,
+        pitchRadius,
+        outerRadius: pitchRadius + moduleSize * 0.85,
+        rootRadius: pitchRadius - moduleSize * 1.05,
+        angle: initialAngle,
+        omega, // radians per second
+        spokes,
+        palette,
+        hubRatio,
+        hasRuby,
+        style,
+      });
+      return gears[gears.length - 1];
+    }
+
+    /**
+     * Spawns a child gear that meshes cleanly with `parent` at contact angle `phi`.
+     */
+    function meshWith(parent, phi, config) {
+      const pitchRadius = (config.teeth * parent.moduleSize) * 0.5;
+      const distance = parent.pitchRadius + pitchRadius;
+      const x = parent.x + Math.cos(phi) * distance;
+      const y = parent.y + Math.sin(phi) * distance;
+      const omega = -parent.omega * (parent.teeth / config.teeth);
+      // Half-tooth offset seats a tooth peak into the opposing valley
+      const initialAngle =
+        phi + Math.PI + Math.PI / config.teeth - (parent.angle - phi) * (parent.teeth / config.teeth);
+
+      return makeGear({
+        ...config,
+        layer: config.layer !== undefined ? config.layer : parent.layer,
+        x,
+        y,
+        moduleSize: parent.moduleSize,
+        omega,
+        initialAngle,
+      });
+    }
+
+    // Layer 0: Giant cathedral backdrop gear & opposing deep ring
+    makeGear({
+      id: "deep_cathedral",
+      layer: 0,
+      x: 0,
+      y: 0,
+      teeth: 56,
+      moduleSize: 10.6,
+      omega: 0.045,
+      spokes: 8,
+      palette: "bronze",
+      hubRatio: 0.24,
+      style: "cathedral",
+    });
+
+    makeGear({
+      id: "deep_sub_north",
+      layer: 0,
+      x: -115,
+      y: -175,
+      teeth: 26,
+      moduleSize: 8.2,
+      omega: -0.11,
+      spokes: 6,
+      palette: "steel",
+      hubRatio: 0.3,
+    });
+
+    makeGear({
+      id: "deep_sub_south",
+      layer: 0,
+      x: 130,
+      y: 195,
+      teeth: 30,
+      moduleSize: 7.4,
+      omega: 0.09,
+      spokes: 5,
+      palette: "steel",
+      hubRatio: 0.32,
+    });
+
+    // Layer 1A: Left meshed brass train
+    const leftMaster = makeGear({
+      id: "left_master",
+      layer: 1,
+      x: -195,
+      y: 10,
+      teeth: 32,
+      moduleSize: 5.5,
+      omega: 0.24,
+      spokes: 6,
+      palette: "brass",
+      hasRuby: true,
+    });
+
+    const leftMid = meshWith(leftMaster, -1.02, {
+      id: "left_mid",
+      teeth: 18,
+      spokes: 5,
+      palette: "copper",
+      hasRuby: true,
+    });
+
+    meshWith(leftMid, -2.05, {
+      id: "left_upper",
+      teeth: 22,
+      spokes: 5,
+      palette: "brassLight",
+      hasRuby: false,
+    });
+
+    meshWith(leftMaster, 1.38, {
+      id: "left_lower",
+      teeth: 16,
+      spokes: 4,
+      palette: "bronze",
+      hasRuby: true,
+    });
+
+    // Layer 1B: Right meshed brass/copper train
+    const rightMaster = makeGear({
+      id: "right_master",
+      layer: 1,
+      x: 192,
+      y: -14,
+      teeth: 30,
+      moduleSize: 5.6,
+      omega: -0.26,
+      spokes: 5,
+      palette: "copper",
+      hasRuby: true,
+    });
+
+    const rightLower = meshWith(rightMaster, 2.02, {
+      id: "right_lower",
+      teeth: 20,
+      spokes: 5,
+      palette: "brass",
+      hasRuby: true,
+    });
+
+    meshWith(rightLower, 1.02, {
+      id: "right_pinion",
+      teeth: 14,
+      spokes: 4,
+      palette: "brassLight",
+      hasRuby: false,
+    });
+
+    meshWith(rightMaster, -1.96, {
+      id: "right_upper",
+      teeth: 18,
+      spokes: 5,
+      palette: "bronze",
+      hasRuby: true,
+    });
+
+    // Layer 1C: Upper crown escapement cluster
+    const crownWheel = makeGear({
+      id: "crown_drive",
+      layer: 1,
+      x: 0,
+      y: -252,
+      teeth: 20,
+      moduleSize: 4.8,
+      omega: 0.42,
+      spokes: 5,
+      palette: "brassLight",
+      hasRuby: true,
+    });
+
+    meshWith(crownWheel, 0.36, {
+      id: "crown_pinion_r",
+      teeth: 12,
+      spokes: 4,
+      palette: "copper",
+      hasRuby: false,
+    });
+
+    meshWith(crownWheel, Math.PI - 0.36, {
+      id: "crown_pinion_l",
+      teeth: 12,
+      spokes: 4,
+      palette: "copper",
+      hasRuby: false,
+    });
+
+    // Layer 2: Central pivot gear beneath the inclinometer beam
+    makeGear({
+      id: "pivot_heart",
+      layer: 2,
+      x: 0,
+      y: 2,
+      teeth: 24,
+      moduleSize: 4.0,
+      omega: 0.16,
+      spokes: 6,
+      palette: "brass",
+      hubRatio: 0.36,
+      hasRuby: true,
+    });
+
+    return gears;
+  }
+
+  function buildPlatforms() {
+    return CONFIG.PLATFORM_BLUEPRINTS.map((bp) => ({
+      ...bp,
+      angle: 0,
+      pivot: bp.type === "inclinometer",
+      highlight: 0,
+    }));
+  }
+
+  function buildJewels() {
+    return CONFIG.JEWEL_BLUEPRINTS.map((bp, idx) => ({
+      ...bp,
+      collected: false,
+      pulseOffset: idx * 1.4,
+      bobOffset: idx * 0.9,
+    }));
+  }
+
+  function buildAmbientMotes(count) {
+    const motes = [];
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * (CONFIG.WATCH.DIAL_RADIUS - 28);
+      motes.push({
+        x: Math.cos(a) * r,
+        y: Math.sin(a) * r,
+        radius: 0.9 + Math.random() * 1.8,
+        speedX: (Math.random() - 0.5) * 11,
+        speedY: -5 - Math.random() * 10,
+        alpha: 0.18 + Math.random() * 0.42,
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+    return motes;
+  }
+
+  function spawnSparkBurst(x, y, color, count) {
+    for (let i = 0; i < count; i++) {
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.4;
+      const speed = 45 + Math.random() * 125;
+      GAME_STATE.sparks.push({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 35,
+        life: 0,
+        maxLife: 0.35 + Math.random() * 0.35,
+        radius: 1.8 + Math.random() * 2.2,
+        color,
+      });
+    }
+  }
+
+  function resetGame() {
+    const prevViewport = { ...GAME_STATE.viewport };
+    const prevDebug = GAME_STATE.debug;
+    GAME_STATE = createInitialState();
+    GAME_STATE.viewport = prevViewport;
+    GAME_STATE.debug = prevDebug;
+    clearHudCache();
+    syncPauseOverlay();
+    syncHUD();
+  }
+
+  function togglePause(forceState) {
+    if (typeof forceState === "boolean") {
+      GAME_STATE.mode = forceState ? "PAUSED" : "PLAYING";
+    } else {
+      GAME_STATE.mode = GAME_STATE.mode === "PAUSED" ? "PLAYING" : "PAUSED";
+    }
+    if (GAME_STATE.mode === "PAUSED") {
+      GAME_STATE.input.left = false;
+      GAME_STATE.input.right = false;
+      GAME_STATE.input.jump = false;
+      GAME_STATE.input.tiltLeft = false;
+      GAME_STATE.input.tiltRight = false;
+    }
+    syncPauseOverlay();
+    syncHUD();
+  }
+
+  function syncPauseOverlay() {
+    const isPaused = GAME_STATE.mode === "PAUSED";
+    DOM.pauseOverlay.hidden = !isPaused;
+    DOM.btnPause.textContent = isPaused ? "Resume" : "Pause";
+  }
+
+  /* ------------------------------------------------------------------------
+     5. DPR-AWARE CANVAS SIZING & COORDINATE MAPPING
+     ------------------------------------------------------------------------ */
+  function resizeCanvas() {
+    const rect = DOM.canvas.parentElement.getBoundingClientRect();
+    const width = Math.max(320, Math.floor(rect.width));
+    const height = Math.max(320, Math.floor(rect.height));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    DOM.canvas.width = Math.floor(width * dpr);
+    DOM.canvas.height = Math.floor(height * dpr);
+    DOM.canvas.style.width = width + "px";
+    DOM.canvas.style.height = height + "px";
+
+    const scaleX = width / CONFIG.WATCH.VIEW_PAD_X;
+    const scaleY = height / CONFIG.WATCH.VIEW_PAD_Y;
+    const scale = Math.min(scaleX, scaleY);
+
+    GAME_STATE.viewport.width = width;
+    GAME_STATE.viewport.height = height;
+    GAME_STATE.viewport.dpr = dpr;
+    GAME_STATE.viewport.scale = scale;
+    GAME_STATE.viewport.offsetX = width * 0.5;
+    GAME_STATE.viewport.offsetY = height * 0.5 + CONFIG.WATCH.CENTER_OFFSET_Y * scale;
+  }
+
+  /* ------------------------------------------------------------------------
+     6. INPUT CONTROLLER
+     ------------------------------------------------------------------------ */
+  function handleKeyDown(event) {
+    const code = event.code;
+
+    if (
+      code === "ArrowLeft" ||
+      code === "ArrowRight" ||
+      code === "ArrowUp" ||
+      code === "ArrowDown" ||
+      code === "Space"
+    ) {
+      event.preventDefault();
+    }
+
+    if (code === "KeyP" || code === "Escape") {
+      if (!event.repeat) togglePause();
+      return;
+    }
+
+    if (code === "KeyR") {
+      if (!event.repeat) resetGame();
+      return;
+    }
+
+    if (code === "KeyO") {
+      if (!event.repeat) {
+        GAME_STATE.debug = !GAME_STATE.debug;
+      }
+      return;
+    }
+
+    if (GAME_STATE.mode === "PAUSED") return;
+
+    if (code === "ArrowLeft" || code === "KeyA") GAME_STATE.input.left = true;
+    if (code === "ArrowRight" || code === "KeyD") GAME_STATE.input.right = true;
+    if (code === "KeyQ") GAME_STATE.input.tiltLeft = true;
+    if (code === "KeyE") GAME_STATE.input.tiltRight = true;
+    if (code === "ArrowUp" || code === "KeyW" || code === "Space") {
+      if (!event.repeat) GAME_STATE.input.jumpBuffered = true;
+      GAME_STATE.input.jump = true;
+    }
+  }
+
+  function handleKeyUp(event) {
+    const code = event.code;
+    if (code === "ArrowLeft" || code === "KeyA") GAME_STATE.input.left = false;
+    if (code === "ArrowRight" || code === "KeyD") GAME_STATE.input.right = false;
+    if (code === "KeyQ") GAME_STATE.input.tiltLeft = false;
+    if (code === "KeyE") GAME_STATE.input.tiltRight = false;
+    if (code === "ArrowUp" || code === "KeyW" || code === "Space") {
+      GAME_STATE.input.jump = false;
+    }
+  }
+
+  function handleWindowBlur() {
+    GAME_STATE.input.left = false;
+    GAME_STATE.input.right = false;
+    GAME_STATE.input.jump = false;
+    GAME_STATE.input.tiltLeft = false;
+    GAME_STATE.input.tiltRight = false;
+  }
+
+  function bindEvents() {
+    window.addEventListener("resize", resizeCanvas);
+    window.addEventListener("keydown", handleKeyDown, { passive: false });
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleWindowBlur);
+
+    DOM.btnPause.addEventListener("click", () => togglePause());
+    DOM.btnResume.addEventListener("click", () => togglePause(false));
+    DOM.btnReset.addEventListener("click", () => resetGame());
+    DOM.btnOverlayReset.addEventListener("click", () => resetGame());
+  }
+
+  /* ------------------------------------------------------------------------
+     7. SIMULATION UPDATE (dt clamped to CONFIG.MAX_DT)
+     ------------------------------------------------------------------------ */
+  function update(dt) {
+    GAME_STATE.deltaTime = dt;
+    if (GAME_STATE.mode === "PAUSED") return;
+
+    GAME_STATE.elapsedTime += dt;
+    GAME_STATE.frameCount += 1;
+
+    updateWatchMechanics(dt);
+    updateGears(dt);
+    updatePlayer(dt);
+    updateJewels();
+    updateMotes(dt);
+    updateSparks(dt);
+  }
+
+  function updateWatchMechanics(dt) {
+    const watch = GAME_STATE.watch;
+    const tiltInput = (GAME_STATE.input.tiltRight ? 1 : 0) - (GAME_STATE.input.tiltLeft ? 1 : 0);
+
+    watch.manualTiltActive = tiltInput !== 0;
+
+    if (watch.manualTiltActive) {
+      const nextAngle = watch.tiltAngleDeg + tiltInput * CONFIG.WATCH.TILT_SPEED_DEG * dt;
+      watch.tiltVelocityDeg = tiltInput * CONFIG.WATCH.TILT_SPEED_DEG;
+      watch.tiltAngleDeg = clamp(nextAngle, -CONFIG.WATCH.MAX_TILT_DEG, CONFIG.WATCH.MAX_TILT_DEG);
+    } else {
+      // Gentle mechanical self-leveling with faint living pendulum sway
+      const idleTarget =
+        Math.sin(GAME_STATE.elapsedTime * CONFIG.WATCH.IDLE_SWAY_SPEED) *
+        CONFIG.WATCH.IDLE_SWAY_DEG;
+      const diff = idleTarget - watch.tiltAngleDeg;
+      const step = diff * Math.min(1, CONFIG.WATCH.TILT_RETURN_RATE * dt);
+      watch.tiltVelocityDeg = dt > 0 ? step / dt : 0;
+      watch.tiltAngleDeg += step;
+    }
+
+    // Balance wheel oscillation (classic ~2 Hz horology tick rhythm)
+    watch.balancePhase = Math.sin(GAME_STATE.elapsedTime * 4.2) * 0.62;
+
+    // Subtle real-time sweep hands in the background dial
+    watch.secondHandAngle = (GAME_STATE.elapsedTime * (Math.PI * 2)) / 60 - Math.PI * 0.5;
+    watch.minuteHandAngle = -0.95 + (GAME_STATE.elapsedTime * 0.004);
+    watch.hourHandAngle = -2.15 + (GAME_STATE.elapsedTime * 0.0005);
+
+    // Sync the central pivoted inclinometer platform angle with watch tilt
+    const clampedBeamRad = degToRad(clamp(watch.tiltAngleDeg * 0.62, -26, 26));
+    for (let i = 0; i < GAME_STATE.platforms.length; i++) {
+      const p = GAME_STATE.platforms[i];
+      if (p.pivot) {
+        p.angle = clampedBeamRad;
+      }
+      p.highlight = Math.max(0, p.highlight - dt * 2.5);
+    }
+
+    // Mainspring integrity slowly dips only when tilted past 28° and recovers when level
+    const absTilt = Math.abs(watch.tiltAngleDeg);
+    if (absTilt > 28) {
+      GAME_STATE.integrity = Math.max(12, GAME_STATE.integrity - (absTilt - 28) * 0.45 * dt);
+    } else {
+      GAME_STATE.integrity = Math.min(100, GAME_STATE.integrity + 8 * dt);
+    }
+  }
+
+  function updateGears(dt) {
+    // Tilt subtly modulates clockwork train speed for living mechanical feedback
+    const tiltFactor = 1 + GAME_STATE.watch.tiltAngleDeg * 0.015;
+    for (let i = 0; i < GAME_STATE.gears.length; i++) {
+      const g = GAME_STATE.gears[i];
+      g.angle += g.omega * tiltFactor * dt;
+    }
+  }
+
+  function getPlatformTopYAt(platform, worldX) {
+    const baseTop = platform.y - platform.h * 0.5;
+    if (!platform.angle) return baseTop;
+    const dx = worldX - platform.x;
+    return platform.y + Math.tan(platform.angle) * dx - platform.h * 0.5 / Math.cos(platform.angle);
+  }
+
+  function updatePlayer(dt) {
+    const p = GAME_STATE.player;
+    const input = GAME_STATE.input;
+    const phys = CONFIG.PHYSICS;
+
+    const moveDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+
+    // Horizontal acceleration & friction
+    if (moveDir !== 0) {
+      p.vx += moveDir * phys.MOVE_ACCEL * dt;
+      p.vx = clamp(p.vx, -phys.MAX_SPEED_X, phys.MAX_SPEED_X);
+      p.facing = moveDir;
+    } else {
+      const drag = p.grounded ? phys.GROUND_FRICTION : phys.AIR_DRAG;
+      if (Math.abs(p.vx) <= drag * dt) {
+        p.vx = 0;
+      } else {
+        p.vx -= Math.sign(p.vx) * drag * dt;
+      }
+    }
+
+    // Subtle inclinometer slide force when standing on the pivoted central beam
+    if (p.grounded && p.standingPlatformId === "inclinometer_beam") {
+      const beam = GAME_STATE.platforms.find((pl) => pl.id === "inclinometer_beam");
+      if (beam && Math.abs(beam.angle) > 0.03) {
+        p.vx += Math.sin(beam.angle) * 280 * dt;
+        p.vx = clamp(p.vx, -phys.MAX_SPEED_X * 1.15, phys.MAX_SPEED_X * 1.15);
+      }
+    }
+
+    // Coyote time & buffered jump
+    if (p.grounded) {
+      p.coyoteTimer = phys.COYOTE_TIME;
+    } else {
+      p.coyoteTimer = Math.max(0, p.coyoteTimer - dt);
+    }
+
+    if (input.jumpBuffered && p.coyoteTimer > 0) {
+      p.vy = phys.JUMP_VELOCITY;
+      p.grounded = false;
+      p.standingPlatformId = null;
+      p.coyoteTimer = 0;
+      p.squashX = 0.84;
+      p.squashY = 1.18;
+      spawnSparkBurst(p.x, p.y, CONFIG.PALETTE.brassBright, 5);
+    }
+    input.jumpBuffered = false;
+
+    // Gravity integration
+    const prevY = p.y;
+    p.vy += phys.GRAVITY * dt;
+    p.vy = Math.min(p.vy, 900);
+
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+
+    // One-way top-surface platform collisions (supports angled inclinometer beam)
+    let landed = false;
+    const halfW = p.width * 0.42;
+
+    if (p.vy >= 0) {
+      for (let i = 0; i < GAME_STATE.platforms.length; i++) {
+        const pl = GAME_STATE.platforms[i];
+        const cosA = pl.angle ? Math.cos(pl.angle) : 1;
+        const halfLen = pl.w * 0.5 * cosA;
+        if (p.x + halfW < pl.x - halfLen || p.x - halfW > pl.x + halfLen) continue;
+
+        const topY = getPlatformTopYAt(pl, p.x);
+        const isOnThis = p.grounded && p.standingPlatformId === pl.id;
+        const snapUp = isOnThis ? 16 : 6;
+        const snapDown = isOnThis ? 10 : 2;
+        if (prevY <= topY + snapUp && p.y >= topY - snapDown) {
+          if (!p.grounded && p.vy > 180) {
+            p.squashX = 1.18;
+            p.squashY = 0.84;
+            pl.highlight = 1;
+            spawnSparkBurst(p.x, topY, CONFIG.PALETTE.brassMid, 4);
+          }
+          p.y = topY;
+          p.vy = 0;
+          p.grounded = true;
+          p.standingPlatformId = pl.id;
+          landed = true;
+          break;
+        }
+      }
+    }
+
+    if (!landed) {
+      p.grounded = false;
+      p.standingPlatformId = null;
+    }
+
+    // Keep player strictly inside the giant pocket watch inner case
+    const safeRadius = CONFIG.WATCH.INNER_PLAY_RADIUS - 18;
+    const distFromCenter = Math.hypot(p.x, p.y - 10);
+    if (distFromCenter > safeRadius) {
+      const nx = p.x / distFromCenter;
+      const ny = (p.y - 10) / distFromCenter;
+      p.x = nx * safeRadius;
+      p.y = 10 + ny * safeRadius;
+
+      // Gently reflect velocity back inside the circular rim
+      const dot = p.vx * nx + p.vy * ny;
+      if (dot > 0) {
+        p.vx -= nx * dot * 1.1;
+        p.vy -= ny * dot * 0.9;
+      }
+
+      // If player ever drops to the very bottom bowl rim, gently place back on main bridge
+      if (p.y > 292) {
+        p.x = 0;
+        p.y = 173;
+        p.vx = 0;
+        p.vy = 0;
+        p.grounded = true;
+        p.standingPlatformId = "main_bridge";
+        spawnSparkBurst(0, 173, CONFIG.PALETTE.amber, 8);
+      }
+    }
+
+    // Character animations
+    const speedRatio = Math.min(1, Math.abs(p.vx) / phys.MAX_SPEED_X);
+    if (p.grounded && speedRatio > 0.05) {
+      p.walkPhase += dt * (8 + speedRatio * 7);
+    } else {
+      p.walkPhase += dt * 1.6;
+    }
+    p.idlePhase += dt * 3.1;
+    p.keyAngle += dt * (2.6 + speedRatio * 5.0);
+
+    // Relax squash & stretch smoothly
+    p.squashX += (1 - p.squashX) * Math.min(1, dt * 12);
+    p.squashY += (1 - p.squashY) * Math.min(1, dt * 12);
+  }
+
+  function updateJewels() {
+    const p = GAME_STATE.player;
+    const playerCenterY = p.y - p.height * 0.5;
+
+    for (let i = 0; i < GAME_STATE.jewels.length; i++) {
+      const j = GAME_STATE.jewels[i];
+      if (j.collected) continue;
+
+      const bobY = j.y + Math.sin(GAME_STATE.elapsedTime * 2.8 + j.bobOffset) * 5;
+      const dist = Math.hypot(p.x - j.x, playerCenterY - bobY);
+      if (dist < 26) {
+        j.collected = true;
+        GAME_STATE.jewelsCollected += 1;
+        GAME_STATE.score += j.value;
+        spawnSparkBurst(j.x, bobY, CONFIG.PALETTE.rubyBright, 12);
+      }
+    }
+  }
+
+  function updateMotes(dt) {
+    const maxR = CONFIG.WATCH.DIAL_RADIUS - 20;
+    const tiltDrift = GAME_STATE.watch.tiltAngleDeg * 0.35;
+
+    for (let i = 0; i < GAME_STATE.motes.length; i++) {
+      const m = GAME_STATE.motes[i];
+      m.x += (m.speedX + tiltDrift) * dt;
+      m.y += m.speedY * dt;
+
+      if (Math.hypot(m.x, m.y) > maxR || m.y < -maxR) {
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.random() * (maxR * 0.72);
+        m.x = Math.cos(a) * r;
+        m.y = Math.abs(Math.sin(a) * r);
+      }
+    }
+  }
+
+  function updateSparks(dt) {
+    for (let i = GAME_STATE.sparks.length - 1; i >= 0; i--) {
+      const s = GAME_STATE.sparks[i];
+      s.life += dt;
+      if (s.life >= s.maxLife) {
+        GAME_STATE.sparks.splice(i, 1);
+        continue;
+      }
+      s.vy += 320 * dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     8. PROCEDURAL POCKET WATCH & ENTITY RENDERING
+     ------------------------------------------------------------------------ */
+  function render() {
+    const ctx = DOM.ctx;
+    const vp = GAME_STATE.viewport;
+
+    ctx.save();
+    ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
+
+    // 1. Workshop ambient background outside the watch
+    drawAmbientBackdrop(ctx, vp.width, vp.height);
+
+    // Transform into pocket-watch virtual coordinate space
+    ctx.translate(vp.offsetX, vp.offsetY);
+    ctx.scale(vp.scale, vp.scale);
+
+    // 2. Crown, winding stem, and hanging bow ring (behind main bezel)
+    drawPocketWatchCrown(ctx);
+
+    // 3. Outer brass pocket watch case & beveled frame
+    drawOuterWatchCase(ctx);
+
+    // 4. Clipped interior chamber (dark mechanical background + gears + world)
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, CONFIG.WATCH.DIAL_RADIUS, 0, Math.PI * 2);
+    ctx.clip();
+
+    drawMechanicalBackground(ctx);
+    drawGearsByLayer(ctx, 0);
+    drawClockworkHandsBackdrop(ctx);
+    drawBalanceWheel(ctx);
+    drawGearsByLayer(ctx, 1);
+    drawDialInclinometerMarkings(ctx);
+    drawMotes(ctx);
+    drawGearsByLayer(ctx, 2);
+
+    // Structural brass struts connecting platforms subtly to the case walls
+    drawBridgeSupports(ctx);
+
+    // Playable platforms
+    drawPlatforms(ctx);
+
+    // Ruby jewel markers
+    drawJewels(ctx);
+
+    // Player clockwork automaton
+    drawPlayer(ctx);
+
+    // Sparks
+    drawSparks(ctx);
+
+    // Curved crystal glass reflection & inner shadow rim
+    drawCrystalGlassOverlay(ctx);
+
+    // Optional debug overlay (press O)
+    if (GAME_STATE.debug) {
+      drawDebugOverlay(ctx);
+    }
+
+    ctx.restore();
+
+    // 5. Crisp inner bezel flange + top/bottom diegetic inclinometer indicator
+    drawBezelOverlayAndNeedle(ctx);
+
+    ctx.restore();
+  }
+
+  function drawAmbientBackdrop(ctx, width, height) {
+    const cx = width * 0.5;
+    const cy = GAME_STATE.viewport.offsetY;
+    const maxDim = Math.max(width, height);
+
+    const bg = ctx.createRadialGradient(cx, cy, maxDim * 0.08, cx, cy, maxDim * 0.72);
+    bg.addColorStop(0, "#2b2217");
+    bg.addColorStop(0.32, "#171412");
+    bg.addColorStop(0.7, "#0b0c10");
+    bg.addColorStop(1, "#050608");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, width, height);
+
+    // Faint drafting reticle rings on the dark horologist's workbench
+    ctx.save();
+    ctx.strokeStyle = "rgba(216, 174, 96, 0.055)";
+    ctx.lineWidth = 1;
+    const rBase = GAME_STATE.viewport.scale * 470;
+    for (let i = 0; i < 2; i++) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, rBase + i * 54, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(cx - maxDim * 0.5, cy);
+    ctx.lineTo(cx + maxDim * 0.5, cy);
+    ctx.moveTo(cx, cy - maxDim * 0.5);
+    ctx.lineTo(cx, cy + maxDim * 0.5);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawPocketWatchCrown(ctx) {
+    ctx.save();
+
+    // Subtle hanging bow ring above the crown
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+    ctx.lineWidth = 18;
+    ctx.beginPath();
+    ctx.arc(0, -478, 52, Math.PI * 0.85, Math.PI * 2.15);
+    ctx.stroke();
+
+    const bowGrad = ctx.createLinearGradient(-56, -530, 56, -445);
+    bowGrad.addColorStop(0, "#76511f");
+    bowGrad.addColorStop(0.3, "#f1cf87");
+    bowGrad.addColorStop(0.55, "#b9863a");
+    bowGrad.addColorStop(0.82, "#f3d89c");
+    bowGrad.addColorStop(1, "#5c3d15");
+    ctx.strokeStyle = bowGrad;
+    ctx.lineWidth = 11;
+    ctx.beginPath();
+    ctx.arc(0, -478, 52, Math.PI * 0.82, Math.PI * 2.18);
+    ctx.stroke();
+
+    // Winding neck / pendant stem
+    const stemGrad = ctx.createLinearGradient(-34, 0, 34, 0);
+    stemGrad.addColorStop(0, "#4f3412");
+    stemGrad.addColorStop(0.28, "#e6c176");
+    stemGrad.addColorStop(0.55, "#a97b34");
+    stemGrad.addColorStop(0.82, "#f1d18f");
+    stemGrad.addColorStop(1, "#442c0f");
+
+    ctx.fillStyle = stemGrad;
+    roundRectPath(ctx, -30, -448, 60, 46, 8);
+    ctx.fill();
+    ctx.strokeStyle = "#2b1b09";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Knurled winding crown knob
+    const crownGrad = ctx.createLinearGradient(-46, 0, 46, 0);
+    crownGrad.addColorStop(0, "#4a3010");
+    crownGrad.addColorStop(0.22, "#edd08e");
+    crownGrad.addColorStop(0.5, "#b48234");
+    crownGrad.addColorStop(0.78, "#f3d89e");
+    crownGrad.addColorStop(1, "#3c260b");
+
+    ctx.fillStyle = crownGrad;
+    roundRectPath(ctx, -44, -478, 88, 34, 12);
+    ctx.fill();
+    ctx.strokeStyle = "#2e1d09";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Crown ridges
+    ctx.strokeStyle = "rgba(42, 26, 8, 0.5)";
+    ctx.lineWidth = 2;
+    for (let x = -34; x <= 34; x += 6.8) {
+      ctx.beginPath();
+      ctx.moveTo(x, -475);
+      ctx.lineTo(x, -447);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawOuterWatchCase(ctx) {
+    const R = CONFIG.WATCH.OUTER_RADIUS;
+
+    // Deep grounded drop shadow behind watch
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+    ctx.shadowBlur = 55;
+    ctx.shadowOffsetY = 20;
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.fillStyle = "#18120a";
+    ctx.fill();
+    ctx.restore();
+
+    // Outer antique brass casing gradient
+    const outerGrad = ctx.createLinearGradient(-R * 0.72, -R * 0.8, R * 0.75, R * 0.85);
+    outerGrad.addColorStop(0, "#855e24");
+    outerGrad.addColorStop(0.22, "#f3d89b");
+    outerGrad.addColorStop(0.45, "#a77731");
+    outerGrad.addColorStop(0.68, "#4c3211");
+    outerGrad.addColorStop(0.86, "#dcb366");
+    outerGrad.addColorStop(1, "#5c3c13");
+
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.fillStyle = outerGrad;
+    ctx.fill();
+
+    // Inner recessed bevel step
+    const stepGrad = ctx.createLinearGradient(R * 0.65, R * 0.65, -R * 0.65, -R * 0.65);
+    stepGrad.addColorStop(0, "#f0cf88");
+    stepGrad.addColorStop(0.35, "#785320");
+    stepGrad.addColorStop(0.7, "#3a260d");
+    stepGrad.addColorStop(1, "#c89747");
+
+    ctx.beginPath();
+    ctx.arc(0, 0, R - 18, 0, Math.PI * 2);
+    ctx.fillStyle = stepGrad;
+    ctx.fill();
+
+    // Machined gunmetal bezel groove
+    ctx.beginPath();
+    ctx.arc(0, 0, CONFIG.WATCH.BEZEL_INNER_RADIUS + 14, 0, Math.PI * 2);
+    ctx.strokeStyle = "#1b1611";
+    ctx.lineWidth = 6;
+    ctx.stroke();
+
+    // Case bezel rivets (12 positions)
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI * 2) / 12;
+      const rx = Math.cos(a) * (R - 9);
+      const ry = Math.sin(a) * (R - 9);
+      drawScrew(ctx, rx, ry, 4.4, a + 0.6, "brass");
+    }
+
+    // Thin inner brass chamfer ring framing the dial
+    const innerRingGrad = ctx.createLinearGradient(-R * 0.5, -R * 0.5, R * 0.5, R * 0.5);
+    innerRingGrad.addColorStop(0, "#f6dda5");
+    innerRingGrad.addColorStop(0.5, "#8b6327");
+    innerRingGrad.addColorStop(1, "#3b260c");
+    ctx.beginPath();
+    ctx.arc(0, 0, CONFIG.WATCH.BEZEL_INNER_RADIUS, 0, Math.PI * 2);
+    ctx.fillStyle = innerRingGrad;
+    ctx.fill();
+
+    // Innermost dark chapter flange
+    ctx.beginPath();
+    ctx.arc(0, 0, CONFIG.WATCH.DIAL_RADIUS + 14, 0, Math.PI * 2);
+    ctx.fillStyle = "#14110e";
+    ctx.fill();
+  }
+
+  function drawMechanicalBackground(ctx) {
+    const R = CONFIG.WATCH.DIAL_RADIUS;
+
+    // Deep obsidian-slate chamber with warm brass center glow
+    const bg = ctx.createRadialGradient(0, -35, 30, 0, 0, R);
+    bg.addColorStop(0, "#23252f");
+    bg.addColorStop(0.45, "#141720");
+    bg.addColorStop(0.82, "#0c0e13");
+    bg.addColorStop(1, "#07080b");
+    ctx.fillStyle = bg;
+    ctx.fillRect(-R, -R, R * 2, R * 2);
+
+    // Recessed brushed baseplates (Côtes de Genève inspired diagonal texture)
+    ctx.save();
+    ctx.strokeStyle = "rgba(255, 224, 165, 0.03)";
+    ctx.lineWidth = 6;
+    for (let x = -R * 1.4; x <= R * 1.4; x += 24) {
+      ctx.beginPath();
+      ctx.moveTo(x - 140, -R);
+      ctx.lineTo(x + 140, R);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Concentric lathe-turned guilloché rings
+    ctx.save();
+    for (let rad = 52; rad < R; rad += 34) {
+      ctx.beginPath();
+      ctx.arc(0, 0, rad, 0, Math.PI * 2);
+      ctx.strokeStyle = rad % 68 === 52 ? "rgba(220, 178, 96, 0.07)" : "rgba(255, 255, 255, 0.025)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Structural recessed steel bridge arch behind the main gear trains
+    ctx.save();
+    ctx.fillStyle = "rgba(22, 26, 36, 0.72)";
+    ctx.strokeStyle = "rgba(206, 164, 88, 0.16)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-R, -42);
+    ctx.quadraticCurveTo(0, -165, R, -42);
+    ctx.lineTo(R, 74);
+    ctx.quadraticCurveTo(0, -40, -R, 74);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Blued steel chassis screws in the dark recess
+    drawScrew(ctx, -280, -46, 7, 0.4, "steel");
+    drawScrew(ctx, 280, -46, 7, 1.8, "steel");
+    drawScrew(ctx, -252, 165, 6.5, 2.3, "steel");
+    drawScrew(ctx, 252, 165, 6.5, 0.9, "steel");
+    drawScrew(ctx, -108, -264, 6, 1.1, "steel");
+    drawScrew(ctx, 108, -264, 6, 2.7, "steel");
+
+    // Engraved maker plate mark near the lower-center inner dial
+    ctx.save();
+    ctx.fillStyle = "rgba(232, 198, 128, 0.34)";
+    ctx.font = '600 11px Georgia, "Palatino Linotype", serif';
+    ctx.textAlign = "center";
+    ctx.fillText("CALIBRE  G0741   ·   21 JEWELS", 0, 264);
+    ctx.restore();
+  }
+
+  function drawClockworkHandsBackdrop(ctx) {
+    // Faint giant pocket watch hands behind midground gears for depth
+    const w = GAME_STATE.watch;
+    ctx.save();
+    ctx.globalAlpha = 0.2;
+
+    // Hour hand
+    ctx.save();
+    ctx.rotate(w.hourHandAngle);
+    ctx.fillStyle = "#d9ae62";
+    ctx.beginPath();
+    ctx.moveTo(-18, -7);
+    ctx.lineTo(155, -2.5);
+    ctx.lineTo(182, 0);
+    ctx.lineTo(155, 2.5);
+    ctx.lineTo(-18, 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Minute hand
+    ctx.save();
+    ctx.rotate(w.minuteHandAngle);
+    ctx.fillStyle = "#f0cf8b";
+    ctx.beginPath();
+    ctx.moveTo(-26, -5);
+    ctx.lineTo(255, -1.8);
+    ctx.lineTo(286, 0);
+    ctx.lineTo(255, 1.8);
+    ctx.lineTo(-26, 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Sweep second hand
+    ctx.save();
+    ctx.rotate(w.secondHandAngle);
+    ctx.strokeStyle = "#d93860";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-48, 0);
+    ctx.lineTo(318, 0);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-28, 0, 6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  function drawBalanceWheel(ctx) {
+    // Oscillating balance wheel & hairspring seated behind the main bridge
+    ctx.save();
+    ctx.translate(0, 140);
+    ctx.globalAlpha = 0.62;
+
+    // Coiled blued hairspring spiral
+    ctx.save();
+    ctx.strokeStyle = "rgba(110, 152, 206, 0.45)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    for (let t = 0; t < Math.PI * 10; t += 0.22) {
+      const r = 8 + t * 1.9;
+      const sx = Math.cos(t + GAME_STATE.watch.balancePhase * 0.25) * r;
+      const sy = Math.sin(t + GAME_STATE.watch.balancePhase * 0.25) * r;
+      if (t === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    // Oscillating brass rim with micro-poising screws
+    ctx.rotate(GAME_STATE.watch.balancePhase);
+    ctx.strokeStyle = "#d4a34f";
+    ctx.lineWidth = 9;
+    ctx.beginPath();
+    ctx.arc(0, 0, 88, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#6e4c1d";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 83.5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 3 balance arms
+    ctx.strokeStyle = "#c39242";
+    ctx.lineWidth = 6;
+    for (let i = 0; i < 3; i++) {
+      const a = (i * Math.PI * 2) / 3;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(a) * 86, Math.sin(a) * 86);
+      ctx.stroke();
+    }
+
+    // Perimeter poising weights
+    ctx.fillStyle = "#f2d593";
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI * 2) / 12;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * 95, Math.sin(a) * 95, 2.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawGearsByLayer(ctx, layer) {
+    for (let i = 0; i < GAME_STATE.gears.length; i++) {
+      const gear = GAME_STATE.gears[i];
+      if (gear.layer === layer) {
+        drawSpurGear(ctx, gear);
+      }
+    }
+  }
+
+  function getGearColors(palette) {
+    switch (palette) {
+      case "brassLight":
+        return { hi: "#f6dba0", mid: "#d8a852", lo: "#7e5921", stroke: "#3a270c" };
+      case "copper":
+        return { hi: "#dca072", mid: "#aa663d", lo: "#5b2f17", stroke: "#2d1609" };
+      case "bronze":
+        return { hi: "#8c7249", mid: "#5c492d", lo: "#2e2416", stroke: "#18120a" };
+      case "steel":
+        return { hi: "#647a96", mid: "#3d4d63", lo: "#1f2733", stroke: "#12161e" };
+      default:
+        return { hi: "#edd08b", mid: "#bc8b3d", lo: "#654518", stroke: "#2b1c08" };
+    }
+  }
+
+  function drawSpurGear(ctx, g) {
+    const colors = getGearColors(g.palette);
+    const isDeep = g.layer === 0;
+
+    ctx.save();
+    ctx.translate(g.x, g.y);
+
+    if (!isDeep) {
+      ctx.shadowColor = "rgba(0, 0, 0, 0.52)";
+      ctx.shadowBlur = 12;
+      ctx.shadowOffsetX = 3;
+      ctx.shadowOffsetY = 5;
+    } else {
+      ctx.globalAlpha = 0.48;
+    }
+
+    ctx.rotate(g.angle);
+
+    // Metallic radial body gradient
+    const grad = ctx.createRadialGradient(-g.pitchRadius * 0.25, -g.pitchRadius * 0.25, 4, 0, 0, g.outerRadius);
+    grad.addColorStop(0, colors.hi);
+    grad.addColorStop(0.55, colors.mid);
+    grad.addColorStop(1, colors.lo);
+
+    // Build spur gear teeth profile
+    const step = (Math.PI * 2) / g.teeth;
+    const tipHalf = step * 0.16;
+    const baseHalf = step * 0.28;
+
+    ctx.beginPath();
+    for (let i = 0; i < g.teeth; i++) {
+      const a = i * step;
+      const a0 = a - baseHalf;
+      const a1 = a - tipHalf;
+      const a2 = a + tipHalf;
+      const a3 = a + baseHalf;
+
+      if (i === 0) ctx.moveTo(Math.cos(a0) * g.rootRadius, Math.sin(a0) * g.rootRadius);
+      else ctx.lineTo(Math.cos(a0) * g.rootRadius, Math.sin(a0) * g.rootRadius);
+
+      ctx.lineTo(Math.cos(a1) * g.outerRadius, Math.sin(a1) * g.outerRadius);
+      ctx.lineTo(Math.cos(a2) * g.outerRadius, Math.sin(a2) * g.outerRadius);
+      ctx.lineTo(Math.cos(a3) * g.rootRadius, Math.sin(a3) * g.rootRadius);
+    }
+    ctx.closePath();
+
+    // Cut out spoked windows using evenodd winding
+    const innerRimR = g.rootRadius * 0.78;
+    const hubR = Math.max(8, g.rootRadius * g.hubRatio);
+    if (innerRimR - hubR > 7) {
+      const spokeGap = (Math.PI * 2) / g.spokes;
+      const arcPad = Math.min(0.24, spokeGap * 0.18);
+      for (let s = 0; s < g.spokes; s++) {
+        const startA = s * spokeGap + arcPad;
+        const endA = (s + 1) * spokeGap - arcPad;
+        ctx.moveTo(Math.cos(startA) * innerRimR, Math.sin(startA) * innerRimR);
+        ctx.arc(0, 0, innerRimR, startA, endA, false);
+        ctx.lineTo(Math.cos(endA) * hubR, Math.sin(endA) * hubR);
+        ctx.arc(0, 0, hubR, endA, startA, true);
+        ctx.closePath();
+      }
+    }
+
+    ctx.fillStyle = grad;
+    ctx.fill("evenodd");
+
+    ctx.shadowColor = "transparent";
+    ctx.lineWidth = isDeep ? 1 : 1.3;
+    ctx.strokeStyle = colors.stroke;
+    ctx.stroke();
+
+    // Subtle rim bevel highlight ring
+    ctx.beginPath();
+    ctx.arc(0, 0, g.rootRadius * 0.89, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(255, 240, 200, 0.25)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Central axle boss & screw / ruby bearing jewel
+    ctx.beginPath();
+    ctx.arc(0, 0, hubR * 0.68, 0, Math.PI * 2);
+    ctx.fillStyle = colors.lo;
+    ctx.fill();
+    ctx.strokeStyle = colors.hi;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    if (g.hasRuby && !isDeep) {
+      drawRubyBearing(ctx, 0, 0, Math.min(9.5, hubR * 0.48));
+    } else {
+      drawScrew(ctx, 0, 0, Math.max(4, hubR * 0.36), 0.7, isDeep ? "bronze" : "steel");
+    }
+
+    ctx.restore();
+  }
+
+  function drawDialInclinometerMarkings(ctx) {
+    const r = CONFIG.WATCH.DIAL_RADIUS;
+    const tickOuter = r - 12;
+
+    ctx.save();
+
+    // Fine 5° / 15° chapter ring degree ticks around the entire perimeter
+    for (let deg = 0; deg < 360; deg += 3) {
+      const a = degToRad(deg - 90);
+      const isMajor = deg % 30 === 0;
+      const isMid = deg % 15 === 0;
+      const len = isMajor ? 18 : isMid ? 12 : 6;
+
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * (tickOuter - len), Math.sin(a) * (tickOuter - len));
+      ctx.lineTo(Math.cos(a) * tickOuter, Math.sin(a) * tickOuter);
+      ctx.strokeStyle = isMajor
+        ? "rgba(243, 213, 148, 0.78)"
+        : isMid
+          ? "rgba(220, 178, 96, 0.46)"
+          : "rgba(200, 162, 92, 0.2)";
+      ctx.lineWidth = isMajor ? 2.1 : isMid ? 1.4 : 0.9;
+      ctx.stroke();
+    }
+
+    // Subtle inclinometer degree labels along bottom & upper arcs
+    ctx.font = '600 11px "Consolas", "Courier New", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const labels = [
+      { deg: -45, text: "-45°" },
+      { deg: -30, text: "-30°" },
+      { deg: -15, text: "-15°" },
+      { deg: 0, text: "0°" },
+      { deg: 15, text: "+15°" },
+      { deg: 30, text: "+30°" },
+      { deg: 45, text: "+45°" },
+    ];
+    for (let i = 0; i < labels.length; i++) {
+      const item = labels[i];
+      const a = degToRad(item.deg + 90); // centered at bottom 6 o'clock
+      const lx = Math.cos(a) * (r - 44);
+      const ly = Math.sin(a) * (r - 44);
+      ctx.fillStyle = item.deg === 0 ? "rgba(87, 196, 154, 0.85)" : "rgba(232, 200, 134, 0.58)";
+      ctx.fillText(item.text, lx, ly);
+    }
+
+    // Subtle Roman cardinal markers (XII, III, VI, IX) tucked neatly on dial
+    ctx.font = '600 16px Georgia, "Palatino Linotype", serif';
+    ctx.fillStyle = "rgba(243, 213, 148, 0.72)";
+    ctx.fillText("XII", 0, -(r - 48));
+    ctx.fillText("III", r - 48, 0);
+    ctx.fillText("IX", -(r - 48), 0);
+
+    // Subtle horizon reference crosshair
+    ctx.strokeStyle = "rgba(87, 196, 154, 0.14)";
+    ctx.setLineDash([5, 6]);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(-290, 2);
+    ctx.lineTo(290, 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.restore();
+  }
+
+  function drawBridgeSupports(ctx) {
+    // Grounded decorative brass truss brackets anchoring side platforms to the watch rim
+    ctx.save();
+    ctx.strokeStyle = "rgba(182, 132, 56, 0.34)";
+    ctx.lineWidth = 5;
+    ctx.lineCap = "round";
+
+    const supports = [
+      [-262, 100, -326, 132],
+      [262, 100, 326, 132],
+      [-216, -100, -304, -148],
+      [216, -100, 304, -148],
+      [-115, 195, -168, 294],
+      [115, 195, 168, 294],
+      [-52, -198, -76, -328],
+      [52, -198, 76, -328],
+    ];
+
+    for (let i = 0; i < supports.length; i++) {
+      const [x1, y1, x2, y2] = supports[i];
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawPlatforms(ctx) {
+    for (let i = 0; i < GAME_STATE.platforms.length; i++) {
+      const pl = GAME_STATE.platforms[i];
+      ctx.save();
+      ctx.translate(pl.x, pl.y);
+      ctx.rotate(pl.angle);
+
+      const hw = pl.w * 0.5;
+      const hh = pl.h * 0.5;
+
+      // Grounded drop shadow
+      ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
+      ctx.shadowBlur = 10;
+      ctx.shadowOffsetY = 5;
+
+      // Metallic platform gradient
+      const barGrad = ctx.createLinearGradient(0, -hh, 0, hh);
+      if (pl.style === "crown") {
+        barGrad.addColorStop(0, "#ffe8ae");
+        barGrad.addColorStop(0.28, "#d9a64c");
+        barGrad.addColorStop(0.75, "#875c1f");
+        barGrad.addColorStop(1, "#452d0d");
+      } else if (pl.style === "pivot") {
+        barGrad.addColorStop(0, "#f2dca2");
+        barGrad.addColorStop(0.32, "#c89644");
+        barGrad.addColorStop(0.78, "#6f4c1b");
+        barGrad.addColorStop(1, "#38240c");
+      } else {
+        barGrad.addColorStop(0, "#f0d290");
+        barGrad.addColorStop(0.25, "#bf8d3d");
+        barGrad.addColorStop(0.78, "#6a481a");
+        barGrad.addColorStop(1, "#34220a");
+      }
+
+      roundRectPath(ctx, -hw, -hh, pl.w, pl.h, 5);
+      ctx.fillStyle = barGrad;
+      ctx.fill();
+
+      ctx.shadowColor = "transparent";
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = "#2b1b08";
+      ctx.stroke();
+
+      // Top walking rail specular highlight
+      ctx.strokeStyle =
+        pl.highlight > 0.05
+          ? `rgba(255, 245, 210, ${0.55 + pl.highlight * 0.45})`
+          : "rgba(255, 244, 206, 0.62)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-hw + 5, -hh + 2);
+      ctx.lineTo(hw - 5, -hh + 2);
+      ctx.stroke();
+
+      // Recessed inner engraving groove
+      ctx.strokeStyle = "rgba(42, 26, 8, 0.42)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-hw + 14, 1);
+      ctx.lineTo(hw - 14, 1);
+      ctx.stroke();
+
+      // Side brass end-cap screws
+      drawScrew(ctx, -hw + 9, 0, 3.2, 0.3, "steel");
+      drawScrew(ctx, hw - 9, 0, 3.2, 1.9, "steel");
+
+      // Extra details per bridge style
+      if (pl.style === "main") {
+        // Ornate center ruby cap & twin anchor rivets
+        drawRubyBearing(ctx, 0, 0, 6.2);
+        drawScrew(ctx, -hw * 0.5, 0, 3.2, 0.9, "brass");
+        drawScrew(ctx, hw * 0.5, 0, 3.2, 2.2, "brass");
+      } else if (pl.style === "pivot") {
+        // Central inclinometer fulcrum ring + ruby bearing
+        ctx.beginPath();
+        ctx.arc(0, 0, 12, 0, Math.PI * 2);
+        ctx.fillStyle = "#5c3d13";
+        ctx.fill();
+        ctx.strokeStyle = "#f2d593";
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        drawRubyBearing(ctx, 0, 0, 6);
+
+        // Spirit-level mini tick marks on the beam
+        ctx.strokeStyle = "rgba(255, 242, 204, 0.5)";
+        ctx.lineWidth = 1;
+        for (let tx = -75; tx <= 75; tx += 25) {
+          if (tx === 0) continue;
+          ctx.beginPath();
+          ctx.moveTo(tx, -hh + 3);
+          ctx.lineTo(tx, -hh + 7);
+          ctx.stroke();
+        }
+      } else if (pl.style === "crown") {
+        // Tiny gilded target chevron above the Crown Sanctuary perch
+        const pulse = 0.65 + Math.sin(GAME_STATE.elapsedTime * 3.4) * 0.3;
+        ctx.save();
+        ctx.strokeStyle = `rgba(246, 218, 146, ${pulse})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-10, -hh - 14);
+        ctx.lineTo(0, -hh - 6);
+        ctx.lineTo(10, -hh - 14);
+        ctx.stroke();
+        ctx.restore();
+        drawRubyBearing(ctx, 0, 0, 5.2);
+      }
+
+      ctx.restore();
+    }
+  }
+
+  function drawJewels(ctx) {
+    for (let i = 0; i < GAME_STATE.jewels.length; i++) {
+      const j = GAME_STATE.jewels[i];
+      if (j.collected) continue;
+
+      const bobY = j.y + Math.sin(GAME_STATE.elapsedTime * 2.8 + j.bobOffset) * 5;
+      const pulse = 1 + Math.sin(GAME_STATE.elapsedTime * 4.2 + j.pulseOffset) * 0.08;
+
+      ctx.save();
+      ctx.translate(j.x, bobY);
+      ctx.scale(pulse, pulse);
+
+      // Soft ruby halo glow
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 20);
+      glow.addColorStop(0, "rgba(255, 110, 148, 0.45)");
+      glow.addColorStop(1, "rgba(217, 56, 96, 0)");
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 20, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Cut diamond ruby bezel
+      ctx.fillStyle = "#e6c373";
+      ctx.beginPath();
+      ctx.moveTo(0, -12);
+      ctx.lineTo(10, 0);
+      ctx.lineTo(0, 12);
+      ctx.lineTo(-10, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      const gemGrad = ctx.createLinearGradient(-6, -8, 6, 8);
+      gemGrad.addColorStop(0, "#ff9db7");
+      gemGrad.addColorStop(0.45, "#d92757");
+      gemGrad.addColorStop(1, "#6b0f29");
+      ctx.fillStyle = gemGrad;
+      ctx.beginPath();
+      ctx.moveTo(0, -9);
+      ctx.lineTo(7.4, 0);
+      ctx.lineTo(0, 9);
+      ctx.lineTo(-7.4, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      // Top facet glint
+      ctx.fillStyle = "rgba(255, 255, 255, 0.72)";
+      ctx.beginPath();
+      ctx.moveTo(0, -7);
+      ctx.lineTo(3.2, -1);
+      ctx.lineTo(-1, -1.5);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  function drawPlayer(ctx) {
+    const p = GAME_STATE.player;
+    const isMoving = Math.abs(p.vx) > 12 && p.grounded;
+    const bob = p.grounded ? Math.sin(p.idlePhase) * 1.4 : 0;
+    const legSwing = isMoving ? Math.sin(p.walkPhase) * 5.2 : 0;
+    const armSwing = isMoving ? -Math.sin(p.walkPhase) * 0.45 : Math.sin(p.idlePhase * 0.7) * 0.08;
+
+    ctx.save();
+    ctx.translate(p.x, p.y);
+
+    // Contact shadow on platform surface
+    if (p.grounded) {
+      ctx.save();
+      ctx.fillStyle = "rgba(0, 0, 0, 0.42)";
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 14, 3.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Apply facing direction and squash/stretch
+    ctx.scale(p.facing * p.squashX, p.squashY);
+
+    // Rotating brass winding key protruding from the automaton's back
+    ctx.save();
+    ctx.translate(-11, -19 + bob);
+    const keySpinScaleY = 0.35 + Math.abs(Math.cos(p.keyAngle)) * 0.65;
+    ctx.strokeStyle = "#f2d38c";
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-9, 0);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(-11, 0);
+    ctx.scale(1, keySpinScaleY);
+    ctx.strokeStyle = "#f4d998";
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, -4.5, 4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 4.5, 4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    ctx.restore();
+
+    // Articulated clockwork legs
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#7b5a27";
+    ctx.lineWidth = 4.6;
+    ctx.beginPath();
+    ctx.moveTo(-4, -10 + bob * 0.5);
+    ctx.lineTo(-4 - legSwing, -2);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#e3be72";
+    ctx.lineWidth = 4.6;
+    ctx.beginPath();
+    ctx.moveTo(4, -10 + bob * 0.5);
+    ctx.lineTo(4 + legSwing, -2);
+    ctx.stroke();
+
+    // Brass boots
+    ctx.fillStyle = "#4b3212";
+    ctx.beginPath();
+    ctx.ellipse(-3.5 - legSwing, -1.5, 4.8, 2.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(4.5 + legSwing, -1.5, 4.8, 2.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Torso chassis (blued steel waistcoat with brass rim)
+    const torsoGrad = ctx.createLinearGradient(-10, -24, 10, -9);
+    torsoGrad.addColorStop(0, "#4c6a92");
+    torsoGrad.addColorStop(0.55, "#283951");
+    torsoGrad.addColorStop(1, "#16202f");
+    ctx.fillStyle = torsoGrad;
+    roundRectPath(ctx, -9.5, -24 + bob, 19, 15, 5);
+    ctx.fill();
+    ctx.strokeStyle = "#e6c174";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Tiny glowing ruby chest core
+    drawRubyBearing(ctx, 1.5, -16.5 + bob, 3.2);
+
+    // Front brass arm
+    ctx.save();
+    ctx.translate(2, -19 + bob);
+    ctx.rotate(armSwing);
+    ctx.strokeStyle = "#edd08b";
+    ctx.lineWidth = 3.8;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(6, 7);
+    ctx.stroke();
+    ctx.fillStyle = "#f6dfa6";
+    ctx.beginPath();
+    ctx.arc(6.5, 7.5, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Spherical brass diving-bell / horologist helm
+    const headY = -31 + bob;
+    const helmGrad = ctx.createRadialGradient(-3, headY - 3, 2, 0, headY, 12);
+    helmGrad.addColorStop(0, "#faebc2");
+    helmGrad.addColorStop(0.42, "#d8a850");
+    helmGrad.addColorStop(0.85, "#7e5520");
+    helmGrad.addColorStop(1, "#3d260b");
+    ctx.fillStyle = helmGrad;
+    ctx.beginPath();
+    ctx.arc(0, headY, 10.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#2d1d09";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Glowing amber monocle visor lens
+    const visorGrad = ctx.createRadialGradient(4.2, headY - 1.2, 0.8, 4.8, headY, 4.6);
+    visorGrad.addColorStop(0, "#fff5d1");
+    visorGrad.addColorStop(0.5, "#f5ae3d");
+    visorGrad.addColorStop(1, "#8a480b");
+    ctx.fillStyle = visorGrad;
+    ctx.beginPath();
+    ctx.arc(4.8, headY - 0.5, 4.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#4d3210";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Subtle crest finial on top of helm
+    ctx.fillStyle = "#f2d593";
+    ctx.beginPath();
+    ctx.arc(-0.5, headY - 10.5, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawMotes(ctx) {
+    ctx.save();
+    for (let i = 0; i < GAME_STATE.motes.length; i++) {
+      const m = GAME_STATE.motes[i];
+      const twinkle = 0.65 + Math.sin(GAME_STATE.elapsedTime * 2.1 + m.phase) * 0.35;
+      ctx.fillStyle = `rgba(247, 224, 168, ${m.alpha * twinkle})`;
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, m.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawSparks(ctx) {
+    ctx.save();
+    for (let i = 0; i < GAME_STATE.sparks.length; i++) {
+      const s = GAME_STATE.sparks[i];
+      const alpha = Math.max(0, 1 - s.life / s.maxLife);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = s.color;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.radius * alpha, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawCrystalGlassOverlay(ctx) {
+    const R = CONFIG.WATCH.DIAL_RADIUS;
+
+    // Subtle domed inner vignette shadow
+    const vignette = ctx.createRadialGradient(0, 0, R * 0.68, 0, 0, R);
+    vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
+    vignette.addColorStop(0.82, "rgba(0, 0, 0, 0.24)");
+    vignette.addColorStop(1, "rgba(0, 0, 0, 0.62)");
+    ctx.fillStyle = vignette;
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Soft curved specular glass sheen across upper-left quadrant
+    ctx.save();
+    const sheen = ctx.createLinearGradient(-R * 0.72, -R * 0.78, R * 0.1, R * 0.18);
+    sheen.addColorStop(0, "rgba(255, 248, 228, 0.11)");
+    sheen.addColorStop(0.45, "rgba(255, 248, 228, 0.03)");
+    sheen.addColorStop(1, "rgba(255, 248, 228, 0)");
+    ctx.fillStyle = sheen;
+    ctx.beginPath();
+    ctx.ellipse(-98, -142, 230, 130, -0.58, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawBezelOverlayAndNeedle(ctx) {
+    const r = CONFIG.WATCH.DIAL_RADIUS;
+    const tiltRad = degToRad(GAME_STATE.watch.tiltAngleDeg);
+
+    // Crisp gold hairline ring around glass opening
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(243, 213, 148, 0.45)";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Diegetic bottom inclinometer arc bracket attached to the bezel
+    const arcR = r + 6;
+    ctx.beginPath();
+    ctx.arc(0, 0, arcR, degToRad(90 - 46), degToRad(90 + 46));
+    ctx.strokeStyle = "rgba(243, 213, 148, 0.65)";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Zero level notch at exact bottom (90°)
+    ctx.strokeStyle = "#57c49a";
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(0, r - 6);
+    ctx.lineTo(0, r + 14);
+    ctx.stroke();
+
+    // Live inclinometer pointer needle rotating along the bezel arc
+    ctx.save();
+    ctx.rotate(tiltRad);
+    const absTilt = Math.abs(GAME_STATE.watch.tiltAngleDeg);
+    const pointerColor =
+      absTilt < 2.5 ? "#57c49a" : absTilt < 24 ? "#f2a93b" : "#ff638a";
+
+    ctx.fillStyle = pointerColor;
+    ctx.shadowColor = pointerColor;
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.moveTo(0, r - 18);
+    ctx.lineTo(-8, r + 5);
+    ctx.lineTo(8, r + 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  function drawDebugOverlay(ctx) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(87, 196, 154, 0.65)";
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 4]);
+
+    // Safe inner play radius
+    ctx.beginPath();
+    ctx.arc(0, 10, CONFIG.WATCH.INNER_PLAY_RADIUS - 18, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Platform collision surfaces
+    ctx.setLineDash([]);
+    ctx.strokeStyle = "rgba(242, 169, 59, 0.85)";
+    for (let i = 0; i < GAME_STATE.platforms.length; i++) {
+      const pl = GAME_STATE.platforms[i];
+      ctx.save();
+      ctx.translate(pl.x, pl.y);
+      ctx.rotate(pl.angle);
+      ctx.strokeRect(-pl.w * 0.5, -pl.h * 0.5, pl.w, pl.h);
+      ctx.restore();
+    }
+
+    // Player bounds & velocity vector
+    const p = GAME_STATE.player;
+    ctx.strokeStyle = "#5ef2ff";
+    ctx.strokeRect(p.x - p.width * 0.5, p.y - p.height, p.width, p.height);
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y - p.height * 0.5);
+    ctx.lineTo(p.x + p.vx * 0.16, p.y - p.height * 0.5 + p.vy * 0.16);
+    ctx.stroke();
+
+    ctx.fillStyle = "#5ef2ff";
+    ctx.font = '11px "Consolas", monospace';
+    ctx.fillText(
+      `P(${p.x.toFixed(0)}, ${p.y.toFixed(0)}) V(${p.vx.toFixed(0)}, ${p.vy.toFixed(0)}) G:${p.grounded}`,
+      -135,
+      -268
+    );
+    ctx.restore();
+  }
+
+  /* ------------------------------------------------------------------------
+     Small Procedural Hardware Helpers
+     ------------------------------------------------------------------------ */
+  function drawScrew(ctx, x, y, r, angle, style) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+
+    let fill = "#c99b49";
+    let slot = "#2d1c08";
+    if (style === "steel") {
+      fill = "#6d8db4";
+      slot = "#182331";
+    } else if (style === "bronze") {
+      fill = "#6a5534";
+      slot = "#21190d";
+    }
+
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = "rgba(0,0,0,0.45)";
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+
+    ctx.strokeStyle = slot;
+    ctx.lineWidth = Math.max(1.1, r * 0.28);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.72, 0);
+    ctx.lineTo(r * 0.72, 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawRubyBearing(ctx, x, y, r) {
+    ctx.save();
+    ctx.translate(x, y);
+
+    // Gold setting chaton
+    ctx.fillStyle = "#e6c373";
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 1.24, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Ruby dome
+    const g = ctx.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.1, 0, 0, r);
+    g.addColorStop(0, "#ff97b2");
+    g.addColorStop(0.55, "#c9204e");
+    g.addColorStop(1, "#5c0e24");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+  }
+
+  function clamp(val, min, max) {
+    return Math.max(min, Math.min(max, val));
+  }
+
+  function degToRad(deg) {
+    return (deg * Math.PI) / 180;
+  }
+
+  /* ------------------------------------------------------------------------
+     9. DIFFED HUD SYNCHRONIZER
+     ------------------------------------------------------------------------ */
+  function setTextIfChanged(key, el, value) {
+    if (HUD_CACHE[key] !== value) {
+      HUD_CACHE[key] = value;
+      el.textContent = value;
+    }
+  }
+
+  function clearHudCache() {
+    for (const k in HUD_CACHE) {
+      delete HUD_CACHE[k];
+    }
+  }
+
+  function formatChrono(seconds) {
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    const tenths = Math.floor((seconds * 10) % 10);
+    return (
+      String(mins).padStart(2, "0") +
+      ":" +
+      String(secs).padStart(2, "0") +
+      "." +
+      String(tenths)
+    );
+  }
+
+  function formatSignedAngle(deg) {
+    const sign = deg >= 0 ? "+" : "-";
+    const abs = Math.abs(deg).toFixed(1).padStart(4, "0");
+    return `${sign}${abs}°`;
+  }
+
+  function syncHUD() {
+    setTextIfChanged("score", DOM.hudScore, String(GAME_STATE.score).padStart(5, "0"));
+    setTextIfChanged(
+      "jewels",
+      DOM.hudJewels,
+      `${GAME_STATE.jewelsCollected} / ${GAME_STATE.jewelsTotal}`
+    );
+    setTextIfChanged("level", DOM.hudLevel, String(GAME_STATE.level).padStart(2, "0"));
+    setTextIfChanged("time", DOM.hudTime, formatChrono(GAME_STATE.elapsedTime));
+
+    // Lives / escapement jewel pips
+    if (HUD_CACHE.lives !== GAME_STATE.lives) {
+      HUD_CACHE.lives = GAME_STATE.lives;
+      const pips = DOM.hudLives.children;
+      for (let i = 0; i < pips.length; i++) {
+        pips[i].classList.toggle("is-active", i < GAME_STATE.lives);
+      }
+    }
+
+    // Mainspring integrity bar
+    const integrityInt = Math.round(GAME_STATE.integrity);
+    setTextIfChanged("integrityText", DOM.hudIntegrityText, `${integrityInt}%`);
+    if (HUD_CACHE.integrityWidth !== integrityInt) {
+      HUD_CACHE.integrityWidth = integrityInt;
+      DOM.hudIntegrityBar.style.width = `${integrityInt}%`;
+      DOM.hudIntegrityBar.classList.toggle("is-warning", integrityInt < 60 && integrityInt >= 30);
+      DOM.hudIntegrityBar.classList.toggle("is-critical", integrityInt < 30);
+    }
+
+    // Inclinometer angle & spirit level bubble position
+    const angle = GAME_STATE.watch.tiltAngleDeg;
+    setTextIfChanged("angle", DOM.hudAngle, formatSignedAngle(angle));
+    setTextIfChanged(
+      "targetAngle",
+      DOM.hudTargetAngle,
+      `${GAME_STATE.watch.targetAngleDeg.toFixed(1)}°`
+    );
+
+    const bubblePercent = 50 + (angle / CONFIG.WATCH.MAX_TILT_DEG) * 44;
+    const bubbleStr = `${bubblePercent.toFixed(2)}%`;
+    if (HUD_CACHE.bubble !== bubbleStr) {
+      HUD_CACHE.bubble = bubbleStr;
+      DOM.hudLevelBubble.style.left = bubbleStr;
+    }
+
+    const absAngle = Math.abs(angle);
+    const statusText = absAngle < 2.5 ? "LEVEL" : absAngle < 24 ? "TILTED" : "STEEP";
+    if (HUD_CACHE.tiltStatus !== statusText) {
+      HUD_CACHE.tiltStatus = statusText;
+      DOM.hudTiltStatus.textContent = statusText;
+      DOM.hudTiltStatus.classList.toggle("is-level", statusText === "LEVEL");
+      DOM.hudTiltStatus.classList.toggle("is-tilted", statusText === "TILTED");
+      DOM.hudTiltStatus.classList.toggle("is-steep", statusText === "STEEP");
+    }
+
+    // Telemetry strip
+    const modeLabel = GAME_STATE.mode === "PAUSED" ? "PAUSED" : "ACTIVE";
+    if (HUD_CACHE.mode !== modeLabel) {
+      HUD_CACHE.mode = modeLabel;
+      DOM.hudMode.textContent = modeLabel;
+      DOM.hudLoopDot.classList.toggle("is-running", modeLabel === "ACTIVE");
+      DOM.hudLoopDot.classList.toggle("is-paused", modeLabel === "PAUSED");
+    }
+    setTextIfChanged("fps", DOM.hudFps, String(GAME_STATE.fps));
+    setTextIfChanged("frame", DOM.hudFrame, String(GAME_STATE.frameCount));
+  }
+
+  /* ------------------------------------------------------------------------
+     10. MAIN GAME LOOP & INITIALIZATION
+     ------------------------------------------------------------------------ */
+  function gameLoop(timestamp) {
+    if (!LOOP.lastTimestamp) {
+      LOOP.lastTimestamp = timestamp;
+    }
+
+    const rawDt = (timestamp - LOOP.lastTimestamp) / 1000;
+    LOOP.lastTimestamp = timestamp;
+    const dt = clamp(rawDt, 0, CONFIG.MAX_DT);
+
+    // Sample smoothed FPS every ~0.35s
+    LOOP.fpsAccumTime += rawDt;
+    LOOP.fpsFrameCount += 1;
+    if (LOOP.fpsAccumTime >= 0.35) {
+      GAME_STATE.fps = Math.round(LOOP.fpsFrameCount / LOOP.fpsAccumTime);
+      LOOP.fpsAccumTime = 0;
+      LOOP.fpsFrameCount = 0;
+    }
+
+    update(dt);
+    render();
+    syncHUD();
+
+    LOOP.rafId = window.requestAnimationFrame(gameLoop);
+  }
+
+  function init() {
+    resizeCanvas();
+    bindEvents();
+    syncPauseOverlay();
+    syncHUD();
+
+    // Expose read-only inspection handle for debugging & Phase 2 development
+    window.G0741 = {
+      getState: () => GAME_STATE,
+      pause: () => togglePause(true),
+      resume: () => togglePause(false),
+      reset: resetGame,
+      CONFIG,
+    };
+
+    LOOP.rafId = window.requestAnimationFrame(gameLoop);
+  }
+
+  init();
+})();
