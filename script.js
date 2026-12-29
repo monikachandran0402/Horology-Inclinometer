@@ -1,5 +1,5 @@
 /* ==========================================================================
-   G0741: Horology Inclinometer — Phase 4 Escapement Pallet Inclinometer Puzzle
+   G0741: Horology Inclinometer — Phase 5 90° Clockwise Gravity Shift Mechanic
    HTML5 Canvas · Pure CSS · Vanilla JavaScript (Zero External Engines)
    --------------------------------------------------------------------------
    Sections:
@@ -9,8 +9,8 @@
      4. Factories & Stage/Reset Lifecycle
      5. DPR-Aware Canvas Sizing & Coordinate Mapping
      6. Input Controller (Keyboard + Mouse Drag + Pallet Click)
-     7. Sub-Stepped Physics, Plumb Bob Torque, Escapement Load & Collisions
-     8. Procedural Pocket Watch, Indicator Arc, Pallets, Load & Entity Renderer
+     7. Sub-Stepped 4-Way Gravity Physics, Plumb Bob Torque & Collisions
+     8. Procedural Pocket Watch, Gravity Compass, Pallets & Entity Renderer
      9. Diffed HUD Synchronizer
     10. Main requestAnimationFrame Game Loop & Boot
    ========================================================================== */
@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 4,
+    PHASE: 5,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -86,6 +86,17 @@
       PENDULUM_DAMP: 4.8,
       BALANCED_TOL_DEG: 2.5,
       ADJUSTING_TOL_DEG: 12.0,
+    }),
+
+    // Phase 5: 90° clockwise gravity shift every 5th successful player action
+    GRAVITY_SHIFT: Object.freeze({
+      ACTIONS_PER_SHIFT: 5,
+      DIRECTIONS: Object.freeze([
+        { index: 0, deg: 0, arrow: "↓", label: "DOWN", gx: 0, gy: 1, rx: 1, ry: 0 },
+        { index: 1, deg: 90, arrow: "←", label: "LEFT", gx: -1, gy: 0, rx: 0, ry: 1 },
+        { index: 2, deg: 180, arrow: "↑", label: "UP", gx: 0, gy: -1, rx: -1, ry: 0 },
+        { index: 3, deg: 270, arrow: "→", label: "RIGHT", gx: 1, gy: 0, rx: 0, ry: -1 },
+      ]),
     }),
 
     // Phase 4 escapement pallet inclinometer puzzle parameters & stages
@@ -280,6 +291,9 @@
     hudLives: document.getElementById("hudLives"),
     hudIntegrityText: document.getElementById("hudIntegrityText"),
     hudIntegrityBar: document.getElementById("hudIntegrityBar"),
+    hudGravityDir: document.getElementById("hudGravityDir"),
+    hudGravityPips: document.getElementById("hudGravityPips"),
+    hudGravityCountdown: document.getElementById("hudGravityCountdown"),
     hudAngle: document.getElementById("hudAngle"),
     hudTargetAngle: document.getElementById("hudTargetAngle"),
     hudTiltStatus: document.getElementById("hudTiltStatus"),
@@ -394,6 +408,22 @@
         respawnTimer: 0,
       },
 
+      // Phase 5: 90° clockwise gravity shift every 5th successful player action
+      gravity: {
+        dirIndex: 0, // 0: Down, 1: Left, 2: Up, 3: Right
+        gx: 0,
+        gy: 1,
+        rx: 1,
+        ry: 0,
+        angleRad: 0,
+        totalShifts: 0,
+        actionsTaken: 0,
+        actionsRemaining: CONFIG.GRAVITY_SHIFT.ACTIONS_PER_SHIFT,
+        shiftFlash: 0,
+        lastActionLabel: "READY",
+        bobDirty: false,
+      },
+
       // Guided brass load rolling across the inclinometer beam
       load: createLoadForStage(firstStage),
 
@@ -459,8 +489,10 @@
         width: 24,
         height: 40,
         facing: 1,
+        rotationRad: 0,
         grounded: true,
         standingPlatformId: "main_bridge",
+        lastActionPlatformId: "main_bridge",
         coyoteTimer: 0,
         walkPhase: 0,
         idlePhase: 0,
@@ -474,7 +506,7 @@
     const beam = state.platforms.find((pl) => pl.id === "inclinometer_beam");
     if (beam) {
       beam.angle = degToRad(clamp(state.watch.tiltAngleDeg * 0.62, -26, 26));
-      syncPlumbBobGeometry(beam, state.plumbBobs);
+      syncPlumbBobGeometry(beam, state.plumbBobs, state.gravity.angleRad);
       syncLoadWorldCoords(beam, state.load);
     }
 
@@ -536,7 +568,7 @@
     GAME_STATE.load = createLoadForStage(stageCfg);
     const beam = GAME_STATE.platforms.find((pl) => pl.id === "inclinometer_beam");
     if (beam) {
-      syncPlumbBobGeometry(beam, GAME_STATE.plumbBobs);
+      syncPlumbBobGeometry(beam, GAME_STATE.plumbBobs, GAME_STATE.gravity.angleRad);
       syncLoadWorldCoords(beam, GAME_STATE.load);
     }
     clearHudCache();
@@ -549,6 +581,7 @@
       GAME_STATE.escapement.activePallet = side;
       const pPos = CONFIG.ESCAPEMENT.PALLET_POSITIONS[side];
       spawnSparkBurst(pPos.x, pPos.y, CONFIG.PALETTE.rubyBright, 6);
+      registerSuccessfulAction("PALLET");
     }
   }
 
@@ -613,9 +646,9 @@
 
   /**
    * Computes exact world-space coordinates for both sliding rail carriages
-   * and hanging plumb bob weights from the tilted inclinometer beam.
+   * and hanging plumb bob weights from the tilted inclinometer beam & gravity angle.
    */
-  function syncPlumbBobGeometry(beam, bobs) {
+  function syncPlumbBobGeometry(beam, bobs, gravityAngleRad = 0) {
     const cfg = CONFIG.PLUMB_BOBS;
     const cos = Math.cos(beam.angle);
     const sin = Math.sin(beam.angle);
@@ -626,9 +659,58 @@
       const ly = cfg.RAIL_LOCAL_Y;
       bob.anchorX = beam.x + lx * cos - ly * sin;
       bob.anchorY = beam.y + lx * sin + ly * cos;
-      bob.bobX = bob.anchorX + Math.sin(bob.swingAngle) * bob.cordLen;
-      bob.bobY = bob.anchorY + Math.cos(bob.swingAngle) * bob.cordLen;
+      const totalHangAngle = gravityAngleRad + bob.swingAngle;
+      bob.bobX = bob.anchorX - Math.sin(totalHangAngle) * bob.cordLen;
+      bob.bobY = bob.anchorY + Math.cos(totalHangAngle) * bob.cordLen;
     }
+  }
+
+  /**
+   * Registers a successful player action; every 5th action rotates gravity 90° CW.
+   */
+  function registerSuccessfulAction(label) {
+    if (GAME_STATE.mode !== "PLAYING") return;
+    const grav = GAME_STATE.gravity;
+    grav.actionsTaken += 1;
+    grav.actionsRemaining -= 1;
+    grav.lastActionLabel = label;
+
+    if (grav.actionsRemaining <= 0) {
+      rotateGravityClockwise();
+      grav.actionsRemaining = CONFIG.GRAVITY_SHIFT.ACTIONS_PER_SHIFT;
+    }
+  }
+
+  function rotateGravityClockwise() {
+    const grav = GAME_STATE.gravity;
+    const p = GAME_STATE.player;
+
+    // Keep player's body center stationary as their feet/head rotate 90° CW
+    const centerX = p.x - grav.gx * (p.height * 0.5);
+    const centerY = p.y - grav.gy * (p.height * 0.5);
+
+    grav.dirIndex = (grav.dirIndex + 1) % 4;
+    grav.totalShifts += 1;
+    const dir = CONFIG.GRAVITY_SHIFT.DIRECTIONS[grav.dirIndex];
+    grav.gx = dir.gx;
+    grav.gy = dir.gy;
+    grav.rx = dir.rx;
+    grav.ry = dir.ry;
+    grav.shiftFlash = 1.0;
+
+    p.x = centerX + grav.gx * (p.height * 0.5);
+    p.y = centerY + grav.gy * (p.height * 0.5);
+    p.grounded = false;
+    p.standingPlatformId = null;
+    p.squashX = 0.86;
+    p.squashY = 1.16;
+
+    // Keep capsule strictly inside watch rim & deck after 90° reorientation
+    constrainPlayerToWatchRim(p, false, grav);
+    constrainPlayerToScreenBounds(p, grav);
+
+    spawnSparkBurst(centerX, centerY, CONFIG.PALETTE.amber, 14);
+    spawnSparkBurst(0, 0, CONFIG.PALETTE.brassBright, 10);
   }
 
   /**
@@ -1013,7 +1095,11 @@
     // Align the hanging bob straight beneath the cursor X without vertical-offset parallax
     const localX = (worldX - beam.x + cfg.RAIL_LOCAL_Y * sin) / Math.max(0.4, cos);
     const ratio = localX / cfg.RAIL_HALF_W;
-    bob.offset = clamp(ratio, bob.minOffset, bob.maxOffset);
+    const nextOffset = clamp(ratio, bob.minOffset, bob.maxOffset);
+    if (Math.abs(nextOffset - bob.offset) > 0.015) {
+      GAME_STATE.gravity.bobDirty = true;
+    }
+    bob.offset = nextOffset;
   }
 
   function syncPauseOverlay() {
@@ -1153,15 +1239,40 @@
     if (code === "ArrowLeft" || code === "KeyA") GAME_STATE.input.left = false;
     if (code === "ArrowRight" || code === "KeyD") GAME_STATE.input.right = false;
     if (code === "ArrowDown" || code === "KeyS") GAME_STATE.input.down = false;
-    if (code === "KeyQ") GAME_STATE.input.tiltLeft = false;
-    if (code === "KeyE") GAME_STATE.input.tiltRight = false;
-    if (code === "KeyZ") GAME_STATE.input.bobLeftOut = false;
-    if (code === "KeyX") GAME_STATE.input.bobLeftIn = false;
-    if (code === "KeyC") GAME_STATE.input.bobRightIn = false;
-    if (code === "KeyV") GAME_STATE.input.bobRightOut = false;
+    if (code === "KeyQ") {
+      GAME_STATE.input.tiltLeft = false;
+      flushPendingBobAction();
+    }
+    if (code === "KeyE") {
+      GAME_STATE.input.tiltRight = false;
+      flushPendingBobAction();
+    }
+    if (code === "KeyZ") {
+      GAME_STATE.input.bobLeftOut = false;
+      flushPendingBobAction();
+    }
+    if (code === "KeyX") {
+      GAME_STATE.input.bobLeftIn = false;
+      flushPendingBobAction();
+    }
+    if (code === "KeyC") {
+      GAME_STATE.input.bobRightIn = false;
+      flushPendingBobAction();
+    }
+    if (code === "KeyV") {
+      GAME_STATE.input.bobRightOut = false;
+      flushPendingBobAction();
+    }
     if (code === "ArrowUp" || code === "KeyW" || code === "Space") {
       GAME_STATE.input.jump = false;
       GAME_STATE.input.jumpJustReleased = true;
+    }
+  }
+
+  function flushPendingBobAction() {
+    if (GAME_STATE.gravity.bobDirty) {
+      GAME_STATE.gravity.bobDirty = false;
+      registerSuccessfulAction("PLUMB_BOB");
     }
   }
 
@@ -1221,9 +1332,11 @@
       }
     }
 
-    // Clicking above the automaton also triggers a responsive jump toward that height
+    // Clicking "above" the automaton (opposite current gravity) triggers a jump
     const p = GAME_STATE.player;
-    if (pos.y < p.y - p.height - CONFIG.PHYSICS.MOUSE_JUMP_THRESHOLD_Y) {
+    const grav = GAME_STATE.gravity;
+    const relUp = -((pos.x - p.x) * grav.gx + (pos.y - p.y) * grav.gy);
+    if (relUp > p.height + CONFIG.PHYSICS.MOUSE_JUMP_THRESHOLD_Y) {
       GAME_STATE.input.jumpBufferTimer = CONFIG.PHYSICS.JUMP_BUFFER_TIME;
       GAME_STATE.input.jump = true;
     }
@@ -1267,6 +1380,7 @@
         for (let i = 0; i < GAME_STATE.plumbBobs.length; i++) {
           GAME_STATE.plumbBobs[i].dragging = false;
         }
+        flushPendingBobAction();
         updateCanvasCursor();
       } else if (GAME_STATE.input.jump) {
         GAME_STATE.input.jump = false;
@@ -1349,10 +1463,14 @@
     const leftDir = (input.bobLeftIn ? 1 : 0) - (input.bobLeftOut ? 1 : 0);
     const rightDir = (input.bobRightOut ? 1 : 0) - (input.bobRightIn ? 1 : 0);
     if (leftDir !== 0 && !bobL.dragging) {
-      bobL.offset = clamp(bobL.offset + leftDir * cfg.ADJUST_SPEED * dt, bobL.minOffset, bobL.maxOffset);
+      const nextL = clamp(bobL.offset + leftDir * cfg.ADJUST_SPEED * dt, bobL.minOffset, bobL.maxOffset);
+      if (Math.abs(nextL - bobL.offset) > 1e-4) GAME_STATE.gravity.bobDirty = true;
+      bobL.offset = nextL;
     }
     if (rightDir !== 0 && !bobR.dragging) {
-      bobR.offset = clamp(bobR.offset + rightDir * cfg.ADJUST_SPEED * dt, bobR.minOffset, bobR.maxOffset);
+      const nextR = clamp(bobR.offset + rightDir * cfg.ADJUST_SPEED * dt, bobR.minOffset, bobR.maxOffset);
+      if (Math.abs(nextR - bobR.offset) > 1e-4) GAME_STATE.gravity.bobDirty = true;
+      bobR.offset = nextR;
     }
 
     // 3. Synchronized dual-bob trim via Q/E (shifts both bobs in tandem)
@@ -1360,10 +1478,14 @@
     watch.manualTiltActive = trimDir !== 0 || leftDir !== 0 || rightDir !== 0 || Boolean(input.draggingBobId);
     if (trimDir !== 0) {
       if (!bobL.dragging) {
-        bobL.offset = clamp(bobL.offset + trimDir * cfg.TRIM_SPEED * dt, bobL.minOffset, bobL.maxOffset);
+        const nextL = clamp(bobL.offset + trimDir * cfg.TRIM_SPEED * dt, bobL.minOffset, bobL.maxOffset);
+        if (Math.abs(nextL - bobL.offset) > 1e-4) GAME_STATE.gravity.bobDirty = true;
+        bobL.offset = nextL;
       }
       if (!bobR.dragging) {
-        bobR.offset = clamp(bobR.offset + trimDir * cfg.TRIM_SPEED * dt, bobR.minOffset, bobR.maxOffset);
+        const nextR = clamp(bobR.offset + trimDir * cfg.TRIM_SPEED * dt, bobR.minOffset, bobR.maxOffset);
+        if (Math.abs(nextR - bobR.offset) > 1e-4) GAME_STATE.gravity.bobDirty = true;
+        bobR.offset = nextR;
       }
     }
 
@@ -1419,6 +1541,12 @@
       pl.highlight = Math.max(0, pl.highlight - dt * 2.5);
     }
 
+    // Animate gravity visual angle & flash smoothly toward totalShifts * 90° CW
+    const grav = GAME_STATE.gravity;
+    const targetGravAngle = grav.totalShifts * Math.PI * 0.5;
+    grav.angleRad += (targetGravAngle - grav.angleRad) * Math.min(1, dt * 11);
+    grav.shiftFlash = Math.max(0, grav.shiftFlash - dt * 1.8);
+
     for (let i = 0; i < GAME_STATE.plumbBobs.length; i++) {
       const bob = GAME_STATE.plumbBobs[i];
       const carriageVelX = ((bob.offset - bob.prevOffset) * cfg.RAIL_HALF_W) / Math.max(dt, 1e-4);
@@ -1429,7 +1557,7 @@
     }
 
     if (beam) {
-      syncPlumbBobGeometry(beam, GAME_STATE.plumbBobs);
+      syncPlumbBobGeometry(beam, GAME_STATE.plumbBobs, grav.angleRad);
     }
 
     // 7. Compute live balance telemetry vs. required stage angle & pallet position
@@ -1502,8 +1630,12 @@
     }
 
     if (load.state === "ROLLING") {
-      // Physical rolling acceleration along the tilted beam surface
-      const accel = Math.sin(beam.angle) * eCfg.LOAD_GRAVITY_ACCEL;
+      // Physical rolling acceleration along the tilted beam using active gravity vector
+      const grav = GAME_STATE.gravity;
+      const beamTanX = Math.cos(beam.angle);
+      const beamTanY = Math.sin(beam.angle);
+      const gravAlongBeam = grav.gx * beamTanX + grav.gy * beamTanY;
+      const accel = gravAlongBeam * eCfg.LOAD_GRAVITY_ACCEL;
       load.localVel += accel * dt;
       load.localVel *= Math.max(0, 1 - eCfg.LOAD_DRAG * dt);
       load.localX += load.localVel * dt;
@@ -1512,10 +1644,11 @@
       // Gentle player-automaton nudge if standing right beside the load
       const p = GAME_STATE.player;
       if (p.grounded && p.standingPlatformId === "inclinometer_beam") {
-        const dx = load.worldX - p.x;
-        const dy = load.worldY - (p.y - 16);
-        if (Math.hypot(dx, dy) < 22 && Math.abs(p.vx) > 20) {
-          load.localVel += Math.sign(p.vx) * 65 * dt;
+        const pCenterX = p.x - grav.gx * 16;
+        const pCenterY = p.y - grav.gy * 16;
+        const pTanVel = p.vx * grav.rx + p.vy * grav.ry;
+        if (Math.hypot(load.worldX - pCenterX, load.worldY - pCenterY) < 22 && Math.abs(pTanVel) > 20) {
+          load.localVel += Math.sign(pTanVel) * 65 * dt;
         }
       }
 
@@ -1540,6 +1673,7 @@
         GAME_STATE.score += bonus;
         spawnSparkBurst(load.worldX, load.worldY, CONFIG.PALETTE.emerald, 18);
         spawnSparkBurst(load.worldX, load.worldY, CONFIG.PALETTE.brassBright, 12);
+        registerSuccessfulAction("LOAD_DOCK");
         return;
       }
 
@@ -1565,21 +1699,43 @@
     }
 
     if (load.state === "FALLING") {
-      load.vy += 860 * dt;
+      const grav = GAME_STATE.gravity;
+      load.vy += grav.gy * 860 * dt;
+      load.vx += grav.gx * 860 * dt;
       load.worldX += load.vx * dt;
       load.worldY += load.vy * dt;
-      load.spinAngle += (load.vx / load.radius) * dt;
+      load.spinAngle += ((load.vx * grav.rx + load.vy * grav.ry) / load.radius) * dt;
 
-      if (load.worldY >= CONFIG.WATCH.FLOOR_Y - load.radius) {
-        load.worldY = CONFIG.WATCH.FLOOR_Y - load.radius;
+      const maxLoadDist = CONFIG.WATCH.INNER_PLAY_RADIUS - load.radius;
+      const dist = Math.hypot(load.worldX, load.worldY);
+      const hitFloor = load.worldY >= CONFIG.WATCH.FLOOR_Y - load.radius;
+      const hitRim = dist >= maxLoadDist;
+
+      if (hitFloor || hitRim) {
+        if (hitFloor) {
+          load.worldY = CONFIG.WATCH.FLOOR_Y - load.radius;
+          load.vy = -Math.abs(load.vy) * 0.25;
+          load.vx *= 0.86;
+        } else if (dist > 1e-6) {
+          const nx = load.worldX / dist;
+          const ny = load.worldY / dist;
+          load.worldX = nx * maxLoadDist;
+          load.worldY = ny * maxLoadDist;
+          const vn = load.vx * nx + load.vy * ny;
+          if (vn > 0) {
+            load.vx -= 1.25 * vn * nx;
+            load.vy -= 1.25 * vn * ny;
+          }
+          load.vx *= 0.88;
+          load.vy *= 0.88;
+        }
+
         if (esc.respawnTimer <= 0) {
           esc.respawnTimer = eCfg.LOAD_RESPAWN_DELAY;
           GAME_STATE.lives = Math.max(0, GAME_STATE.lives - 1);
           GAME_STATE.integrity = Math.max(15, GAME_STATE.integrity - 18);
           spawnSparkBurst(load.worldX, load.worldY, CONFIG.PALETTE.rubyBright, 14);
         }
-        load.vx *= 0.86;
-        load.vy = -Math.abs(load.vy) * 0.25;
       }
 
       if (esc.respawnTimer > 0) {
@@ -1610,53 +1766,64 @@
   }
 
   /* ------------------------------------------------------------------------
-     7. SUB-STEPPED SIMULATION, SOLID COLLISIONS & BOUNDARIES
+     7. SUB-STEPPED 4-WAY GRAVITY SIMULATION, SOLID COLLISIONS & BOUNDARIES
      ------------------------------------------------------------------------ */
   function updatePlayer(dt) {
     const p = GAME_STATE.player;
     const input = GAME_STATE.input;
     const phys = CONFIG.PHYSICS;
+    const grav = GAME_STATE.gravity;
+    const gx = grav.gx;
+    const gy = grav.gy;
+    const rx = grav.rx;
+    const ry = grav.ry;
 
-    // 1. Determine horizontal steering intent (keyboard takes priority over mouse)
+    // Project current world velocity onto gravity-relative (tangent, gravity) axes
+    let tanVel = p.vx * rx + p.vy * ry;
+    let gravVel = p.vx * gx + p.vy * gy;
+
+    // 1. Determine tangent steering intent (keyboard takes priority over mouse)
     const kbMove = (input.right ? 1 : 0) - (input.left ? 1 : 0);
     let moveIntent = kbMove;
 
     if (kbMove === 0 && input.mouse.down && !input.draggingBobId) {
       const dx = input.mouse.worldX - p.x;
-      if (Math.abs(dx) > phys.MOUSE_DEADZONE) {
-        const mag = Math.min(1, (Math.abs(dx) - phys.MOUSE_DEADZONE) / phys.MOUSE_FULL_SPEED_DIST);
-        moveIntent = Math.sign(dx) * Math.max(0.28, mag);
+      const dy = input.mouse.worldY - p.y;
+      const tanDist = dx * rx + dy * ry;
+      if (Math.abs(tanDist) > phys.MOUSE_DEADZONE) {
+        const mag = Math.min(1, (Math.abs(tanDist) - phys.MOUSE_DEADZONE) / phys.MOUSE_FULL_SPEED_DIST);
+        moveIntent = Math.sign(tanDist) * Math.max(0.28, mag);
       }
-    } else if (kbMove === 0 && input.mouse.active && Math.abs(p.vx) < 8) {
-      // Subtle head/visor tracking toward cursor when standing idle
+    } else if (kbMove === 0 && input.mouse.active && Math.abs(tanVel) < 8) {
       const dx = input.mouse.worldX - p.x;
-      if (Math.abs(dx) > 18) p.facing = Math.sign(dx);
+      const dy = input.mouse.worldY - p.y;
+      const tanDist = dx * rx + dy * ry;
+      if (Math.abs(tanDist) > 18) p.facing = Math.sign(tanDist);
     }
 
-    // 2. Smooth horizontal acceleration & deceleration
+    // 2. Smooth tangent acceleration & deceleration
     if (moveIntent !== 0) {
       const accel = p.grounded ? phys.MOVE_ACCEL : phys.AIR_ACCEL;
       const targetSpeed = moveIntent * phys.MAX_SPEED_X;
       if (Math.abs(moveIntent) < 1) {
-        // Gentle proportional steering toward mouse cursor
-        const diff = targetSpeed - p.vx;
+        const diff = targetSpeed - tanVel;
         const maxStep = accel * dt;
-        p.vx += clamp(diff, -maxStep, maxStep);
+        tanVel += clamp(diff, -maxStep, maxStep);
       } else {
-        p.vx += moveIntent * accel * dt;
-        p.vx = clamp(p.vx, -phys.MAX_SPEED_X, phys.MAX_SPEED_X);
+        tanVel += moveIntent * accel * dt;
+        tanVel = clamp(tanVel, -phys.MAX_SPEED_X, phys.MAX_SPEED_X);
       }
       p.facing = Math.sign(moveIntent);
     } else {
       const drag = p.grounded ? phys.GROUND_FRICTION : phys.AIR_DRAG;
-      if (Math.abs(p.vx) <= drag * dt) {
-        p.vx = 0;
+      if (Math.abs(tanVel) <= drag * dt) {
+        tanVel = 0;
       } else {
-        p.vx -= Math.sign(p.vx) * drag * dt;
+        tanVel -= Math.sign(tanVel) * drag * dt;
       }
     }
 
-    // 3. Coyote time & jump buffering
+    // 3. Coyote time & jump buffering (jump impulse is along -gravity)
     if (p.grounded) {
       p.coyoteTimer = phys.COYOTE_TIME;
     } else {
@@ -1668,7 +1835,7 @@
     }
 
     if (input.jumpBufferTimer > 0 && p.coyoteTimer > 0) {
-      p.vy = phys.JUMP_VELOCITY;
+      gravVel = phys.JUMP_VELOCITY; // negative along +gravity = upward jump
       p.grounded = false;
       p.standingPlatformId = null;
       p.coyoteTimer = 0;
@@ -1680,87 +1847,94 @@
 
     // Variable jump height: releasing jump early trims upward velocity
     if (input.jumpJustReleased) {
-      if (p.vy < -140) {
-        p.vy *= phys.JUMP_CUT_MULT;
+      if (gravVel < -140) {
+        gravVel *= phys.JUMP_CUT_MULT;
       }
       input.jumpJustReleased = false;
     }
 
-    // 4. Gravity (slightly stronger on descent + optional fast-fall on S/Down)
-    const gravMult = p.vy > 0 ? phys.FALL_GRAVITY_MULT : 1;
-    p.vy += phys.GRAVITY * gravMult * dt;
-    if (!p.grounded && input.down && p.vy > -120) {
-      p.vy += phys.FAST_FALL_ACCEL * dt;
+    // 4. Gravity acceleration along +down + optional fast-fall
+    const gravMult = gravVel > 0 ? phys.FALL_GRAVITY_MULT : 1;
+    gravVel += phys.GRAVITY * gravMult * dt;
+    if (!p.grounded && input.down && gravVel > -120) {
+      gravVel += phys.FAST_FALL_ACCEL * dt;
     }
-    p.vy = Math.min(p.vy, phys.MAX_FALL_SPEED);
+    gravVel = Math.min(gravVel, phys.MAX_FALL_SPEED);
 
-    // 5. Sub-stepped integration + true solid collision resolution (zero pass-through)
+    // Reconstruct world-space velocity from (tanVel, gravVel)
+    p.vx = tanVel * rx + gravVel * gx;
+    p.vy = tanVel * ry + gravVel * gy;
+
+    // 5. Sub-stepped integration + true solid collision resolution in 4 gravity directions
     const wasGrounded = p.grounded;
-    const preStepVy = p.vy;
+    const preStepGravVel = gravVel;
     const estDisp = Math.max(Math.abs(p.vx) * dt, Math.abs(p.vy) * dt);
     const steps = clamp(Math.ceil(estDisp / phys.SUBSTEP_MAX_DISP), 1, 10);
     const subDt = dt / steps;
 
     let landedThisFrame = false;
     let groundedPlatformId = null;
-    let landedNormal = { x: 0, y: -1 };
+    let landedNormal = { x: -gx, y: -gy };
     let hardLanded = false;
 
     for (let s = 0; s < steps; s++) {
       p.x += p.vx * subDt;
       p.y += p.vy * subDt;
 
-      // Reset ground probe per sub-step
       let subGrounded = false;
       let subPlatformId = null;
-      let subNormal = { x: 0, y: -1 };
+      let subNormal = { x: -gx, y: -gy };
 
-      // Check every solid platform (two passes handle tricky corners cleanly)
       for (let i = 0; i < GAME_STATE.platforms.length; i++) {
         const pl = GAME_STATE.platforms[i];
         const hit = pl.angle
-          ? resolveRotatedPlatformCollision(p, pl)
-          : resolveAxisAlignedPlatformCollision(p, pl);
+          ? resolveRotatedPlatformCollision(p, pl, grav)
+          : resolveAxisAlignedPlatformCollision(p, pl, grav);
 
         if (hit) {
-          if (hit.type === "top") {
+          if (hit.type === "ground") {
             subGrounded = true;
             subPlatformId = pl.id;
             subNormal = hit.normal;
-            if (!wasGrounded && preStepVy > 180) {
+            if (!wasGrounded && preStepGravVel > 180) {
               hardLanded = true;
               pl.highlight = 1;
             }
-            // Slide impulse when standing on the tilted central inclinometer beam
             if (pl.pivot && Math.abs(pl.angle) > 0.03) {
-              p.vx += Math.sin(pl.angle) * 280 * subDt;
-              p.vx = clamp(p.vx, -phys.MAX_SPEED_X * 1.15, phys.MAX_SPEED_X * 1.15);
+              const slopeGrav = gx * Math.cos(pl.angle) + gy * Math.sin(pl.angle);
+              p.vx += Math.cos(pl.angle) * slopeGrav * 280 * subDt;
+              p.vy += Math.sin(pl.angle) * slopeGrav * 280 * subDt;
             }
-          } else if (hit.type === "bottom" && hit.bonked) {
-            spawnSparkBurst(p.x, p.y - p.height, CONFIG.PALETTE.brassBright, 4);
+          } else if (hit.type === "ceiling" && hit.bonked) {
+            const headX = p.x - gx * p.height;
+            const headY = p.y - gy * p.height;
+            spawnSparkBurst(headX, headY, CONFIG.PALETTE.brassBright, 4);
             pl.highlight = 0.7;
           }
         }
       }
 
-      // Solid lower chassis deck inside the watch bottom
-      const floorY = CONFIG.WATCH.FLOOR_Y;
-      if (p.y >= floorY) {
-        p.y = floorY;
-        if (p.vy > 0) {
-          if (!wasGrounded && preStepVy > 180) hardLanded = true;
-          p.vy = 0;
+      // Solid lower chassis deck at FLOOR_Y (acts as floor when gravity is Down, wall/ceiling otherwise)
+      const floorHit = resolveLowerDeckCollision(p, grav);
+      if (floorHit) {
+        if (floorHit.grounded) {
+          if (!wasGrounded && preStepGravVel > 180) hardLanded = true;
+          subGrounded = true;
+          subPlatformId = "lower_deck";
+          subNormal = { x: 0, y: -1 };
         }
-        subGrounded = true;
-        subPlatformId = "lower_deck";
-        subNormal = { x: 0, y: -1 };
       }
 
-      // Circular inner pocket watch bezel boundary (checks both foot & head capsule circles)
-      constrainPlayerToWatchRim(p, subGrounded);
+      // Circular inner pocket watch bezel boundary (also grounds player when gravity pushes into rim!)
+      const rimHit = constrainPlayerToWatchRim(p, subGrounded || (wasGrounded && p.standingPlatformId === "watch_rim" && preStepGravVel >= -150), grav);
+      if (rimHit && rimHit.grounded) {
+        if (!wasGrounded && preStepGravVel > 180) hardLanded = true;
+        subGrounded = true;
+        subPlatformId = "watch_rim";
+        subNormal = rimHit.normal;
+      }
 
-      // Final single-screen canvas safety clamp
-      constrainPlayerToScreenBounds(p);
+      constrainPlayerToScreenBounds(p, grav);
 
       if (subGrounded) {
         landedThisFrame = true;
@@ -1773,14 +1947,24 @@
     p.standingPlatformId = landedThisFrame ? groundedPlatformId : null;
     p.lastContactNormal = landedNormal;
 
+    // Register a successful player action when landing on a new distinct platform
+    if (!wasGrounded && landedThisFrame && groundedPlatformId && groundedPlatformId !== p.lastActionPlatformId) {
+      p.lastActionPlatformId = groundedPlatformId;
+      registerSuccessfulAction("LAND_PLATFORM");
+    }
+
     if (hardLanded) {
       p.squashX = 1.18;
       p.squashY = 0.82;
       spawnSparkBurst(p.x, p.y, CONFIG.PALETTE.brassMid, 5);
     }
 
-    // 6. Character animations
-    const speedRatio = Math.min(1, Math.abs(p.vx) / phys.MAX_SPEED_X);
+    // 6. Character animations & smooth 90° clockwise rotation toward active gravity
+    const targetRot = grav.totalShifts * Math.PI * 0.5;
+    p.rotationRad += (targetRot - p.rotationRad) * Math.min(1, dt * 13);
+
+    const finalTanVel = p.vx * rx + p.vy * ry;
+    const speedRatio = Math.min(1, Math.abs(finalTanVel) / phys.MAX_SPEED_X);
     if (p.grounded && speedRatio > 0.05) {
       p.walkPhase += dt * (8 + speedRatio * 8);
     } else {
@@ -1789,31 +1973,44 @@
     p.idlePhase += dt * 3.1;
     p.keyAngle += dt * (2.6 + speedRatio * 5.2);
 
-    // Relax squash & stretch smoothly
     p.squashX += (1 - p.squashX) * Math.min(1, dt * 12);
     p.squashY += (1 - p.squashY) * Math.min(1, dt * 12);
   }
 
+  function getPlayerCapsuleBounds(p, grav) {
+    const r = p.width * 0.5;
+    const c1x = p.x - grav.gx * r;
+    const c1y = p.y - grav.gy * r;
+    const c2x = p.x - grav.gx * (p.height - r);
+    const c2y = p.y - grav.gy * (p.height - r);
+    return {
+      r,
+      c1x,
+      c1y,
+      c2x,
+      c2y,
+      left: Math.min(c1x, c2x) - r,
+      right: Math.max(c1x, c2x) + r,
+      top: Math.min(c1y, c2y) - r,
+      bottom: Math.max(c1y, c2y) + r,
+    };
+  }
+
   /**
-   * Solid AABB-vs-AABB resolution for fixed horizontal brass bridges.
-   * Blocks entry from top, bottom, left, and right.
+   * Solid AABB-vs-AABB resolution supporting all 4 cardinal gravity directions.
    */
-  function resolveAxisAlignedPlatformCollision(p, pl) {
-    const halfW = p.width * 0.5;
-    const pLeft = p.x - halfW;
-    const pRight = p.x + halfW;
-    const pTop = p.y - p.height;
-    const pBottom = p.y;
+  function resolveAxisAlignedPlatformCollision(p, pl, grav) {
+    const box = getPlayerCapsuleBounds(p, grav);
 
     const plLeft = pl.x - pl.w * 0.5;
     const plRight = pl.x + pl.w * 0.5;
     const plTop = pl.y - pl.h * 0.5;
     const plBottom = pl.y + pl.h * 0.5;
 
-    const overlapLeft = pRight - plLeft;
-    const overlapRight = plRight - pLeft;
-    const overlapTop = pBottom - plTop;
-    const overlapBottom = plBottom - pTop;
+    const overlapLeft = box.right - plLeft;
+    const overlapRight = plRight - box.left;
+    const overlapTop = box.bottom - plTop;
+    const overlapBottom = plBottom - box.top;
 
     if (overlapLeft <= 0 || overlapRight <= 0 || overlapTop <= 0 || overlapBottom <= 0) {
       return null;
@@ -1821,48 +2018,61 @@
 
     const minX = Math.min(overlapLeft, overlapRight);
     const minY = Math.min(overlapTop, overlapBottom);
+    let nx = 0;
+    let ny = 0;
+    let pen = 0;
 
     if (minY <= minX) {
       if (overlapTop <= overlapBottom) {
-        // Land / stand on top edge
-        p.y = plTop;
-        if (p.vy > 0) p.vy = 0;
-        return { type: "top", normal: { x: 0, y: -1 } };
+        ny = -1;
+        pen = overlapTop;
+      } else {
+        ny = 1;
+        pen = overlapBottom;
       }
-      // Solid underside head-bonk
-      const bonked = p.vy < -100;
-      p.y = plBottom + p.height;
-      if (p.vy < 0) p.vy = 0;
-      return { type: "bottom", normal: { x: 0, y: 1 }, bonked };
+    } else if (overlapLeft < overlapRight) {
+      nx = -1;
+      pen = overlapLeft;
+    } else {
+      nx = 1;
+      pen = overlapRight;
     }
 
-    // Solid left / right side wall stop
-    if (overlapLeft < overlapRight) {
-      p.x = plLeft - halfW;
-      if (p.vx > 0) p.vx = 0;
-      return { type: "side", normal: { x: -1, y: 0 } };
+    p.x += nx * pen;
+    p.y += ny * pen;
+
+    const vn = p.vx * nx + p.vy * ny;
+    let bonked = false;
+    if (vn < 0) {
+      if (vn < -100) bonked = true;
+      p.vx -= vn * nx;
+      p.vy -= vn * ny;
     }
 
-    p.x = plRight + halfW;
-    if (p.vx < 0) p.vx = 0;
-    return { type: "side", normal: { x: 1, y: 0 } };
+    const upDot = -(nx * grav.gx + ny * grav.gy);
+    if (upDot > 0.55) {
+      return { type: "ground", normal: { x: nx, y: ny } };
+    }
+    if (upDot < -0.55) {
+      return { type: "ceiling", normal: { x: nx, y: ny }, bonked };
+    }
+    return { type: "side", normal: { x: nx, y: ny } };
   }
 
   /**
-   * Solid Capsule-vs-OBB resolution for the tilted central inclinometer beam.
-   * Uses foot + head circles in beam-local space so corners never snag and
-   * the player cannot pass through from any direction.
+   * Solid Capsule-vs-OBB resolution for the tilted central inclinometer beam
+   * supporting all 4 cardinal gravity directions.
    */
-  function resolveRotatedPlatformCollision(p, pl) {
-    const r = p.width * 0.5; // 12px capsule radius matches player width 24px
+  function resolveRotatedPlatformCollision(p, pl, grav) {
+    const r = p.width * 0.5;
     const hw = pl.w * 0.5;
     const hh = pl.h * 0.5;
     const cos = Math.cos(pl.angle);
     const sin = Math.sin(pl.angle);
 
     const circles = [
-      { x: p.x, y: p.y - r }, // foot circle
-      { x: p.x, y: p.y - p.height + r }, // head circle
+      { x: p.x - grav.gx * r, y: p.y - grav.gy * r },
+      { x: p.x - grav.gx * (p.height - r), y: p.y - grav.gy * (p.height - r) },
     ];
 
     let best = null;
@@ -1871,7 +2081,6 @@
       const c = circles[i];
       const dx = c.x - pl.x;
       const dy = c.y - pl.y;
-      // Rotate into beam local coordinates
       const lx = dx * cos + dy * sin;
       const ly = -dx * sin + dy * cos;
 
@@ -1883,7 +2092,6 @@
 
       let pen = 0;
       if (dist < 1e-6) {
-        // Rare deep-overlap fallback: push toward nearest local face
         const penX = hw - Math.abs(lx);
         const penY = hh - Math.abs(ly);
         if (penY <= penX) {
@@ -1904,7 +2112,6 @@
       }
 
       if (!best || pen > best.pen) {
-        // Rotate normal back to world coordinates
         best = {
           pen,
           nx: nxL * cos - nyL * sin,
@@ -1921,132 +2128,165 @@
     const vn = p.vx * best.nx + p.vy * best.ny;
     let bonked = false;
     if (vn < 0) {
-      if (best.ny > 0.55 && vn < -100) bonked = true;
+      if (vn < -100) bonked = true;
       p.vx -= vn * best.nx;
       p.vy -= vn * best.ny;
     }
 
-    if (best.ny < -0.55) {
-      return { type: "top", normal: { x: best.nx, y: best.ny } };
+    const upDot = -(best.nx * grav.gx + best.ny * grav.gy);
+    if (upDot > 0.55) {
+      return { type: "ground", normal: { x: best.nx, y: best.ny } };
     }
-    if (best.ny > 0.55) {
-      return { type: "bottom", normal: { x: best.nx, y: best.ny }, bonked };
+    if (upDot < -0.55) {
+      return { type: "ceiling", normal: { x: best.nx, y: best.ny }, bonked };
     }
     return { type: "side", normal: { x: best.nx, y: best.ny } };
   }
 
+  function resolveLowerDeckCollision(p, grav) {
+    const box = getPlayerCapsuleBounds(p, grav);
+    const floorY = CONFIG.WATCH.FLOOR_Y;
+    if (box.bottom <= floorY) return null;
+
+    const pen = box.bottom - floorY;
+    p.y -= pen;
+    if (p.vy > 0) p.vy = 0;
+
+    return { grounded: grav.gy > 0.55 };
+  }
+
   /**
-   * Keeps the player's entire capsule strictly inside the circular watch rim.
+   * Keeps the player's entire capsule strictly inside the circular watch rim,
+   * and grounds the player when gravity pulls them onto the rim (Left/Up/Right gravity).
    */
-  function constrainPlayerToWatchRim(p, isGrounded) {
+  function constrainPlayerToWatchRim(p, isGrounded, grav) {
+    const g = grav || GAME_STATE.gravity;
     const r = p.width * 0.5;
     const maxDist = CONFIG.WATCH.INNER_PLAY_RADIUS - r;
     const circles = [
-      { x: p.x, y: p.y - r },
-      { x: p.x, y: p.y - p.height + r },
+      { x: p.x - g.gx * r, y: p.y - g.gy * r },
+      { x: p.x - g.gx * (p.height - r), y: p.y - g.gy * (p.height - r) },
     ];
+
+    let rimGrounded = false;
+    let groundNormal = null;
 
     for (let i = 0; i < circles.length; i++) {
       const c = circles[i];
       const dist = Math.hypot(c.x, c.y);
-      if (dist > maxDist && dist > 1e-6) {
+      // Gentle rim adhesion when walking along the curved inner watch bowl
+      if (isGrounded && dist < maxDist && dist > maxDist - 4 && dist > 1e-6) {
         const nx = c.x / dist;
         const ny = c.y / dist;
+        if (nx * g.gx + ny * g.gy > 0.28) {
+          rimGrounded = true;
+          groundNormal = { x: -nx, y: -ny };
+        }
+      }
+      if (dist > maxDist && dist > 1e-6) {
+        const nx = c.x / dist; // outward rim normal
+        const ny = c.y / dist;
+        const gravIntoRim = nx * g.gx + ny * g.gy;
+        const gravVel = p.vx * g.gx + p.vy * g.gy;
 
-        // Along the lower curved wall (walking or falling), stop horizontally at the
-        // inner brass rim instead of letting horizontal input ride upward up the curve
-        if ((isGrounded || p.vy >= -40) && ny > 0.2 && Math.abs(c.y) < maxDist) {
-          const maxChordX = Math.sqrt(maxDist * maxDist - c.y * c.y);
-          p.x = Math.sign(c.x) * maxChordX;
-          if (Math.sign(p.vx) === Math.sign(c.x)) p.vx = 0;
-        } else {
-          const push = dist - maxDist;
-          p.x -= nx * push;
-          p.y -= ny * push;
-
-          // Cancel outward velocity component along the rim normal
-          const vn = p.vx * nx + p.vy * ny;
-          if (vn > 0) {
-            p.vx -= vn * nx;
-            p.vy -= vn * ny;
-          }
+        if ((isGrounded || gravVel >= -40) && gravIntoRim > 0.28) {
+          rimGrounded = true;
+          groundNormal = { x: -nx, y: -ny };
         }
 
-        // Refresh second circle after push
+        const push = dist - maxDist;
+        p.x -= nx * push;
+        p.y -= ny * push;
+
+        const vn = p.vx * nx + p.vy * ny;
+        if (vn > 0) {
+          p.vx -= vn * nx;
+          p.vy -= vn * ny;
+        }
+
         if (i === 0 && circles[1]) {
-          circles[1].x = p.x;
-          circles[1].y = p.y - p.height + r;
+          circles[1].x = p.x - g.gx * (p.height - r);
+          circles[1].y = p.y - g.gy * (p.height - r);
         }
       }
     }
+
+    return rimGrounded ? { grounded: true, normal: groundNormal } : null;
   }
 
   /**
-   * Guarantees the player always remains inside visible single-screen canvas bounds.
+   * Guarantees the player's entire capsule always remains inside visible single-screen canvas bounds.
    */
-  function constrainPlayerToScreenBounds(p) {
+  function constrainPlayerToScreenBounds(p, grav) {
     const vp = GAME_STATE.viewport;
     if (vp.scale <= 0) return;
 
-    const minWorldX = (16 - vp.offsetX) / vp.scale + p.width * 0.5;
-    const maxWorldX = (vp.width - 16 - vp.offsetX) / vp.scale - p.width * 0.5;
-    const minWorldY = (8 - vp.offsetY) / vp.scale + p.height;
+    const g = grav || GAME_STATE.gravity;
+    const box = getPlayerCapsuleBounds(p, g);
+    const minWorldX = (16 - vp.offsetX) / vp.scale;
+    const maxWorldX = (vp.width - 16 - vp.offsetX) / vp.scale;
+    const minWorldY = (8 - vp.offsetY) / vp.scale;
     const maxWorldY = (vp.height - 8 - vp.offsetY) / vp.scale;
 
-    if (p.x < minWorldX) {
-      p.x = minWorldX;
+    if (box.left < minWorldX) {
+      p.x += minWorldX - box.left;
       if (p.vx < 0) p.vx = 0;
-    } else if (p.x > maxWorldX) {
-      p.x = maxWorldX;
+    } else if (box.right > maxWorldX) {
+      p.x -= box.right - maxWorldX;
       if (p.vx > 0) p.vx = 0;
     }
-    if (p.y < minWorldY) {
-      p.y = minWorldY;
+    if (box.top < minWorldY) {
+      p.y += minWorldY - box.top;
       if (p.vy < 0) p.vy = 0;
-    } else if (p.y > maxWorldY) {
-      p.y = maxWorldY;
+    } else if (box.bottom > maxWorldY) {
+      p.y -= box.bottom - maxWorldY;
       if (p.vy > 0) p.vy = 0;
     }
   }
 
   function updateJewels() {
     const p = GAME_STATE.player;
-    const playerCenterY = p.y - p.height * 0.5;
+    const grav = GAME_STATE.gravity;
+    const playerCenterX = p.x - grav.gx * (p.height * 0.5);
+    const playerCenterY = p.y - grav.gy * (p.height * 0.5);
 
     for (let i = 0; i < GAME_STATE.jewels.length; i++) {
       const j = GAME_STATE.jewels[i];
       if (j.collected) continue;
 
       const bobY = j.y + Math.sin(GAME_STATE.elapsedTime * 2.8 + j.bobOffset) * 5;
-      const dist = Math.hypot(p.x - j.x, playerCenterY - bobY);
+      const dist = Math.hypot(playerCenterX - j.x, playerCenterY - bobY);
       if (dist < 26) {
         j.collected = true;
         GAME_STATE.jewelsCollected += 1;
         GAME_STATE.score += j.value;
         spawnSparkBurst(j.x, bobY, CONFIG.PALETTE.rubyBright, 12);
+        registerSuccessfulAction("JEWEL");
       }
     }
   }
 
   function updateMotes(dt) {
     const maxR = CONFIG.WATCH.DIAL_RADIUS - 20;
+    const grav = GAME_STATE.gravity;
     const tiltDrift = GAME_STATE.watch.tiltAngleDeg * 0.35;
 
     for (let i = 0; i < GAME_STATE.motes.length; i++) {
       const m = GAME_STATE.motes[i];
-      m.x += (m.speedX + tiltDrift) * dt;
-      m.y += m.speedY * dt;
+      m.x += (-grav.gx * 9 + grav.rx * (m.speedX + tiltDrift)) * dt;
+      m.y += (-grav.gy * 9 + grav.ry * -m.speedY) * dt;
 
-      if (Math.hypot(m.x, m.y) > maxR || m.y < -maxR) {
+      if (Math.hypot(m.x, m.y) > maxR) {
         const a = Math.random() * Math.PI * 2;
         const r = Math.random() * (maxR * 0.72);
         m.x = Math.cos(a) * r;
-        m.y = Math.abs(Math.sin(a) * r);
+        m.y = Math.sin(a) * r;
       }
     }
   }
 
   function updateSparks(dt) {
+    const grav = GAME_STATE.gravity;
     for (let i = GAME_STATE.sparks.length - 1; i >= 0; i--) {
       const s = GAME_STATE.sparks[i];
       s.life += dt;
@@ -2054,7 +2294,8 @@
         GAME_STATE.sparks.splice(i, 1);
         continue;
       }
-      s.vy += 320 * dt;
+      s.vx += grav.gx * 320 * dt;
+      s.vy += grav.gy * 320 * dt;
       s.x += s.vx * dt;
       s.y += s.vy * dt;
     }
@@ -2127,6 +2368,9 @@
 
     // Sparks
     drawSparks(ctx);
+
+    // Subtle gravity direction & 5-action shift flash ring inside watch
+    drawGravityCompass(ctx);
 
     // Curved crystal glass reflection & inner shadow rim
     drawCrystalGlassOverlay(ctx);
@@ -2889,13 +3133,16 @@
 
   function drawPlayer(ctx) {
     const p = GAME_STATE.player;
-    const isMoving = Math.abs(p.vx) > 12 && p.grounded;
+    const grav = GAME_STATE.gravity;
+    const tanVel = p.vx * grav.rx + p.vy * grav.ry;
+    const isMoving = Math.abs(tanVel) > 12 && p.grounded;
     const bob = p.grounded ? Math.sin(p.idlePhase) * 1.4 : 0;
     const legSwing = isMoving ? Math.sin(p.walkPhase) * 5.2 : 0;
     const armSwing = isMoving ? -Math.sin(p.walkPhase) * 0.45 : Math.sin(p.idlePhase * 0.7) * 0.08;
 
     ctx.save();
     ctx.translate(p.x, p.y);
+    ctx.rotate(p.rotationRad);
 
     // Contact shadow on platform surface
     if (p.grounded) {
@@ -3526,27 +3773,29 @@
       ctx.fill();
       ctx.restore();
 
-      // 2. Fine articulated brass suspension rod / beaded chain
+      // 2. Fine articulated brass suspension rod / beaded chain (aligned with active gravity)
+      const anchorOffsetX = -Math.sin(GAME_STATE.gravity.angleRad) * 4;
+      const anchorOffsetY = Math.cos(GAME_STATE.gravity.angleRad) * 4;
       ctx.save();
       ctx.strokeStyle = "rgba(0, 0, 0, 0.5)";
       ctx.lineWidth = 3.2;
       ctx.beginPath();
-      ctx.moveTo(bob.anchorX + 1.5, bob.anchorY + 4);
+      ctx.moveTo(bob.anchorX + anchorOffsetX + 1.5, bob.anchorY + anchorOffsetY + 1.5);
       ctx.lineTo(bob.bobX + 1.5, bob.bobY);
       ctx.stroke();
 
       ctx.strokeStyle = bob.dragging ? "#fff0c4" : "#d9ae5e";
       ctx.lineWidth = 1.9;
       ctx.beginPath();
-      ctx.moveTo(bob.anchorX, bob.anchorY + 4);
+      ctx.moveTo(bob.anchorX + anchorOffsetX, bob.anchorY + anchorOffsetY);
       ctx.lineTo(bob.bobX, bob.bobY);
       ctx.stroke();
 
       // Small decorative brass chain beads along the cord
       ctx.fillStyle = "#f2d694";
       for (let t = 0.25; t <= 0.72; t += 0.23) {
-        const bx = bob.anchorX + (bob.bobX - bob.anchorX) * t;
-        const by = bob.anchorY + 4 + (bob.bobY - bob.anchorY - 4) * t;
+        const bx = bob.anchorX + anchorOffsetX + (bob.bobX - bob.anchorX - anchorOffsetX) * t;
+        const by = bob.anchorY + anchorOffsetY + (bob.bobY - bob.anchorY - anchorOffsetY) * t;
         ctx.beginPath();
         ctx.arc(bx, by, 1.5, 0, Math.PI * 2);
         ctx.fill();
@@ -3556,7 +3805,7 @@
       // 3. Detailed teardrop horological plumb bob weight
       ctx.save();
       ctx.translate(bob.bobX, bob.bobY);
-      ctx.rotate(-bob.swingAngle * 0.85);
+      ctx.rotate(GAME_STATE.gravity.angleRad + bob.swingAngle * 0.85);
 
       // Interactive hover / drag ring or balanced emerald glow
       if (bob.dragging || bob.hovered) {
@@ -3643,6 +3892,40 @@
     }
   }
 
+  function drawGravityCompass(ctx) {
+    const grav = GAME_STATE.gravity;
+    const R = CONFIG.WATCH.DIAL_RADIUS - 18;
+
+    ctx.save();
+
+    // Brief golden pulse ring around the chamber when gravity rotates 90° CW
+    if (grav.shiftFlash > 0.02) {
+      ctx.strokeStyle = `rgba(242, 169, 59, ${grav.shiftFlash * 0.55})`;
+      ctx.lineWidth = 6 * grav.shiftFlash;
+      ctx.beginPath();
+      ctx.arc(0, 0, CONFIG.WATCH.DIAL_RADIUS - 10, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Rotating outer gravity chevron pointing in the active gravity pull direction
+    ctx.rotate(grav.angleRad);
+    const isImminent = grav.actionsRemaining <= 1;
+    const arrowColor = isImminent ? "#f2a93b" : "#f3d594";
+
+    ctx.fillStyle = arrowColor;
+    ctx.shadowColor = isImminent ? "rgba(242, 169, 59, 0.85)" : "rgba(243, 213, 148, 0.45)";
+    ctx.shadowBlur = isImminent ? 10 : 5;
+    ctx.beginPath();
+    ctx.moveTo(0, R + 4);
+    ctx.lineTo(-7, R - 8);
+    ctx.lineTo(0, R - 4);
+    ctx.lineTo(7, R - 8);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
   function drawPointerReticle(ctx) {
     const mouse = GAME_STATE.input.mouse;
     if (!mouse.down || GAME_STATE.input.draggingBobId || GAME_STATE.mode === "PAUSED") return;
@@ -3708,20 +3991,22 @@
 
     // Player bounding box + foot/head capsule circles + velocity vector
     const p = GAME_STATE.player;
-    const r = p.width * 0.5;
+    const box = getPlayerCapsuleBounds(p, GAME_STATE.gravity);
     ctx.strokeStyle = "#5ef2ff";
-    ctx.strokeRect(p.x - r, p.y - p.height, p.width, p.height);
+    ctx.strokeRect(box.left, box.top, box.right - box.left, box.bottom - box.top);
     ctx.beginPath();
-    ctx.arc(p.x, p.y - r, r, 0, Math.PI * 2);
+    ctx.arc(box.c1x, box.c1y, box.r, 0, Math.PI * 2);
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(p.x, p.y - p.height + r, r, 0, Math.PI * 2);
+    ctx.arc(box.c2x, box.c2y, box.r, 0, Math.PI * 2);
     ctx.stroke();
 
     // Velocity vector
+    const pcx = (box.c1x + box.c2x) * 0.5;
+    const pcy = (box.c1y + box.c2y) * 0.5;
     ctx.beginPath();
-    ctx.moveTo(p.x, p.y - p.height * 0.5);
-    ctx.lineTo(p.x + p.vx * 0.16, p.y - p.height * 0.5 + p.vy * 0.16);
+    ctx.moveTo(pcx, pcy);
+    ctx.lineTo(pcx + p.vx * 0.16, pcy + p.vy * 0.16);
     ctx.stroke();
 
     // Grounded contact normal indicator
@@ -3897,6 +4182,25 @@
       DOM.hudIntegrityBar.classList.toggle("is-critical", integrityInt < 30);
     }
 
+    // Phase 5: Gravity direction & 5-action countdown
+    const grav = GAME_STATE.gravity;
+    const dirInfo = CONFIG.GRAVITY_SHIFT.DIRECTIONS[grav.dirIndex];
+    setTextIfChanged("gravDir", DOM.hudGravityDir, `${dirInfo.arrow} ${dirInfo.deg}° ${dirInfo.label}`);
+    setTextIfChanged("gravCount", DOM.hudGravityCountdown, `${grav.actionsRemaining} LEFT`);
+
+    const isImminent = grav.actionsRemaining === 1;
+    if (HUD_CACHE.gravImminent !== isImminent || HUD_CACHE.gravRem !== grav.actionsRemaining) {
+      HUD_CACHE.gravImminent = isImminent;
+      HUD_CACHE.gravRem = grav.actionsRemaining;
+      DOM.hudGravityCountdown.classList.toggle("is-imminent", isImminent);
+      const gravPips = DOM.hudGravityPips.children;
+      for (let i = 0; i < gravPips.length; i++) {
+        const active = i < grav.actionsRemaining;
+        gravPips[i].classList.toggle("is-ready", active && !isImminent);
+        gravPips[i].classList.toggle("is-imminent", active && isImminent);
+      }
+    }
+
     // Inclinometer angle, required target marker & spirit level bubble position
     const angle = GAME_STATE.watch.tiltAngleDeg;
     const reqAngle = GAME_STATE.watch.targetAngleDeg;
@@ -4049,6 +4353,7 @@
       setPallet: setActivePallet,
       togglePallet,
       releaseLoad,
+      registerAction: registerSuccessfulAction,
       CONFIG,
     };
 

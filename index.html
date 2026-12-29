@@ -21,7 +21,7 @@
       <header class="hud-panel hud-top-left">
         <div class="hud-title-row">
           <span class="hud-code">G0741</span>
-          <span class="hud-badge">PHASE 04</span>
+          <span class="hud-badge">PHASE 05</span>
         </div>
         <h1 class="hud-title">Horology Inclinometer</h1>
         <div class="hud-metrics-row">
@@ -64,6 +64,24 @@
           </div>
           <div class="hud-meter-track">
             <div id="hudIntegrityBar" class="hud-meter-fill" style="width: 100%;"></div>
+          </div>
+        </div>
+
+        <!-- Phase 5: Gravity Shift Direction & 5-Action Countdown -->
+        <div class="hud-gravity-block">
+          <div class="hud-gravity-head">
+            <span class="hud-label">Gravity Shift</span>
+            <span id="hudGravityDir" class="hud-gravity-badge hud-mono">↓ 0° DOWN</span>
+          </div>
+          <div class="hud-gravity-row">
+            <div id="hudGravityPips" class="hud-gravity-pips" aria-label="Actions remaining before gravity shift">
+              <span class="hud-grav-pip is-ready"></span>
+              <span class="hud-grav-pip is-ready"></span>
+              <span class="hud-grav-pip is-ready"></span>
+              <span class="hud-grav-pip is-ready"></span>
+              <span class="hud-grav-pip is-ready"></span>
+            </div>
+            <span id="hudGravityCountdown" class="hud-gravity-count hud-mono">5 LEFT</span>
           </div>
         </div>
 

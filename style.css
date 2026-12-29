@@ -282,6 +282,81 @@ body {
   background: linear-gradient(90deg, #6e102a 0%, var(--ruby) 100%);
 }
 
+/* Phase 5: Gravity Shift Direction & Action Countdown */
+.hud-gravity-block {
+  margin-bottom: 10px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: rgba(8, 10, 14, 0.62);
+  border: 1px solid rgba(208, 164, 88, 0.28);
+}
+
+.hud-gravity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.hud-gravity-badge {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--brass-light);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(208, 164, 88, 0.14);
+  border: 1px solid rgba(208, 164, 88, 0.34);
+}
+
+.hud-gravity-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hud-gravity-pips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.hud-grav-pip {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid rgba(208, 164, 88, 0.35);
+  background: rgba(255, 255, 255, 0.05);
+  transition: background 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.hud-grav-pip.is-ready {
+  background: radial-gradient(circle at 35% 35%, #f9e3ad 0%, var(--brass-mid) 70%, #6b491a 100%);
+  border-color: var(--brass-light);
+  box-shadow: 0 0 6px rgba(240, 207, 139, 0.45);
+}
+
+.hud-grav-pip.is-imminent {
+  background: radial-gradient(circle at 35% 35%, #ffe0a3 0%, var(--amber) 70%, #8a4a0a 100%);
+  border-color: #ffe0a3;
+  box-shadow: 0 0 8px rgba(242, 169, 59, 0.75);
+  transform: scale(1.12);
+}
+
+.hud-gravity-count {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ivory);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-gravity-count.is-imminent {
+  color: var(--amber);
+}
+
 /* Buttons */
 .hud-controls {
   display: flex;
