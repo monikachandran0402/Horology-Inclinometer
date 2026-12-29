@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 6,
+    PHASE: 7,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -87,6 +87,43 @@
       BALANCED_TOL_DEG: 2.5,
       ADJUSTING_TOL_DEG: 12.0,
     }),
+
+    // Phase 7: Moving mainspring coil mechanical obstacles (predictable patrol routes)
+    MAINSPRING_COILS: Object.freeze([
+      {
+        id: "coil_left_shaft",
+        cx: -214,
+        cy: 22,
+        ampX: 0,
+        ampY: 64,
+        speed: 1.35,
+        phase: 0,
+        radius: 17,
+        warnDist: 82,
+      },
+      {
+        id: "coil_right_shaft",
+        cx: 214,
+        cy: 22,
+        ampX: 0,
+        ampY: 64,
+        speed: 1.35,
+        phase: Math.PI,
+        radius: 17,
+        warnDist: 82,
+      },
+      {
+        id: "coil_lower_sweep",
+        cx: 0,
+        cy: 232,
+        ampX: 118,
+        ampY: 0,
+        speed: 1.15,
+        phase: 0.7,
+        radius: 16,
+        warnDist: 88,
+      },
+    ]),
 
     // Phase 6: Steep switchback pathways (horizontal, vertical & inclined 2D rails)
     SWITCHBACK_SEGMENTS: Object.freeze([
@@ -423,7 +460,44 @@
         respawnTimer: 0,
       },
 
-      // Phase 6: Steep switchback pathways (horizontal, vertical & inclined 2D rails)
+      // Phase 7: Moving mainspring coil mechanical obstacles (predictable patrol routes)
+    MAINSPRING_COILS: Object.freeze([
+      {
+        id: "coil_left_shaft",
+        cx: -214,
+        cy: 22,
+        ampX: 0,
+        ampY: 64,
+        speed: 1.35,
+        phase: 0,
+        radius: 17,
+        warnDist: 82,
+      },
+      {
+        id: "coil_right_shaft",
+        cx: 214,
+        cy: 22,
+        ampX: 0,
+        ampY: 64,
+        speed: 1.35,
+        phase: Math.PI,
+        radius: 17,
+        warnDist: 82,
+      },
+      {
+        id: "coil_lower_sweep",
+        cx: 0,
+        cy: 232,
+        ampX: 118,
+        ampY: 0,
+        speed: 1.15,
+        phase: 0.7,
+        radius: 16,
+        warnDist: 88,
+      },
+    ]),
+
+    // Phase 6: Steep switchback pathways (horizontal, vertical & inclined 2D rails)
     SWITCHBACK_SEGMENTS: Object.freeze([
       // Upper-left horizontal entry ledge -> steep right-down incline
       { id: "sb_top_l", x: -214, y: -154, w: 88, h: 12, angleDeg: 0, kind: "horizontal", dir: 1 },
@@ -507,6 +581,7 @@
       gears: buildGearTrains(),
       platforms,
       switchbacks: buildSwitchbacks(),
+      coils: buildMainspringCoils(),
       jewels,
       motes: buildAmbientMotes(34),
       sparks: [],
@@ -993,6 +1068,18 @@
       highlight: 0,
       type: "switchback",
       style: seg.kind,
+    }));
+  }
+
+  function buildMainspringCoils() {
+    return CONFIG.MAINSPRING_COILS.map((cfg) => ({
+      ...cfg,
+      x: cfg.cx,
+      y: cfg.cy,
+      spin: 0,
+      pulse: 0,
+      warning: false,
+      hitCooldown: 0,
     }));
   }
 
@@ -1532,9 +1619,63 @@
     updateWatchMechanics(dt);
     updateGears(dt);
     updatePlayer(dt);
+    updateMainspringCoils(dt);
     updateJewels();
     updateMotes(dt);
     updateSparks(dt);
+  }
+
+  function updateMainspringCoils(dt) {
+    const coils = GAME_STATE.coils;
+    if (!coils) return;
+    const p = GAME_STATE.player;
+    const grav = GAME_STATE.gravity;
+    const pcx = p.x - grav.gx * (p.height * 0.5);
+    const pcy = p.y - grav.gy * (p.height * 0.5);
+    const pRad = p.width * 0.55;
+    const load = GAME_STATE.load;
+    const t = GAME_STATE.elapsedTime;
+
+    for (let i = 0; i < coils.length; i++) {
+      const c = coils[i];
+      // Predictable sinusoidal patrol pattern
+      c.x = c.cx + Math.sin(t * c.speed + c.phase) * c.ampX;
+      c.y = c.cy + Math.sin(t * c.speed + c.phase) * c.ampY;
+      c.spin += dt * (4.2 + (c.warning ? 3.5 : 0));
+      c.pulse = Math.sin(t * 7.5 + i) * 0.5 + 0.5;
+      c.hitCooldown = Math.max(0, c.hitCooldown - dt);
+
+      const dPlayer = Math.hypot(pcx - c.x, pcy - c.y);
+      const dLoad = load ? Math.hypot(load.worldX - c.x, load.worldY - c.y) : 999;
+      c.warning = dPlayer < c.warnDist || dLoad < c.warnDist;
+
+      // Player ↔ Mainspring Coil collision (knockback + sparks + slight integrity dip)
+      const minP = c.radius + pRad;
+      if (dPlayer < minP && c.hitCooldown <= 0) {
+        const nx = dPlayer > 1e-4 ? (pcx - c.x) / dPlayer : 0;
+        const ny = dPlayer > 1e-4 ? (pcy - c.y) / dPlayer : -1;
+        p.vx += nx * 280;
+        p.vy += ny * 260;
+        c.hitCooldown = 0.45;
+        GAME_STATE.integrity = Math.max(12, GAME_STATE.integrity - 8);
+        spawnSparkBurst(c.x + nx * c.radius, c.y + ny * c.radius, CONFIG.PALETTE.rubyBright, 10);
+      }
+
+      // Guided Load ↔ Mainspring Coil collision (deflect falling/rolling load)
+      if (load && load.state === "FALLING") {
+        const minL = c.radius + load.radius;
+        if (dLoad < minL) {
+          const nx = dLoad > 1e-4 ? (load.worldX - c.x) / dLoad : 1;
+          const ny = dLoad > 1e-4 ? (load.worldY - c.y) / dLoad : -1;
+          const push = minL - dLoad;
+          load.worldX += nx * push;
+          load.worldY += ny * push;
+          load.vx = nx * 190;
+          load.vy = ny * 190;
+          spawnSparkBurst(c.x + nx * c.radius, c.y + ny * c.radius, CONFIG.PALETTE.amber, 8);
+        }
+      }
+    }
   }
 
   function updateWatchMechanics(dt) {
@@ -2546,6 +2687,9 @@
 
     // Sparks
     drawSparks(ctx);
+
+    // Phase 7: Moving mainspring coil mechanical obstacles & warnings
+    drawMainspringCoils(ctx);
 
     // Subtle gravity direction & 5-action shift flash ring inside watch
     drawGravityCompass(ctx);
@@ -4153,6 +4297,84 @@
       ctx.moveTo(-2.5, 7);
       ctx.lineTo(0, 20);
       ctx.stroke();
+
+      ctx.restore();
+    }
+  }
+
+  function drawMainspringCoils(ctx) {
+    const coils = GAME_STATE.coils;
+    if (!coils) return;
+
+    for (let i = 0; i < coils.length; i++) {
+      const c = coils[i];
+
+      // Subtle dashed patrol track so movement pattern is always readable
+      ctx.save();
+      ctx.strokeStyle = c.warning
+        ? `rgba(217, 56, 96, ${0.35 + c.pulse * 0.35})`
+        : "rgba(208, 164, 88, 0.18)";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 5]);
+      ctx.beginPath();
+      ctx.moveTo(c.cx - c.ampX, c.cy - c.ampY);
+      ctx.lineTo(c.cx + c.ampX, c.cy + c.ampY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(c.x, c.y);
+
+      // Pulsing proximity warning halo when approaching player or load route
+      if (c.warning) {
+        const wr = c.radius + 7 + c.pulse * 6;
+        ctx.strokeStyle = `rgba(255, 114, 150, ${0.55 + c.pulse * 0.4})`;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, wr, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Compact warning chevron above coil
+        ctx.fillStyle = "#ff7296";
+        ctx.font = '700 10px "Consolas", monospace';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("!", 0, -c.radius - 13);
+      }
+
+      // Metallic outer coil housing shadow
+      ctx.shadowColor = "rgba(0, 0, 0, 0.6)";
+      ctx.shadowBlur = 8;
+      ctx.fillStyle = "#191e28";
+      ctx.beginPath();
+      ctx.arc(0, 0, c.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowColor = "transparent";
+
+      ctx.strokeStyle = c.warning ? "#ff7296" : "#d9ae5e";
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      // Animated rotating spiral mainspring ribbon
+      ctx.rotate(c.spin);
+      ctx.strokeStyle = c.warning ? "#ff9db7" : "#7da6d8";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      for (let t = 0; t <= Math.PI * 6; t += 0.35) {
+        const r = 2 + (t / (Math.PI * 6)) * (c.radius - 4.5);
+        const sx = Math.cos(t) * r;
+        const sy = Math.sin(t) * r;
+        if (t === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.stroke();
+
+      // Central brass arbor pin
+      ctx.fillStyle = "#f2d593";
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
+      ctx.fill();
 
       ctx.restore();
     }
