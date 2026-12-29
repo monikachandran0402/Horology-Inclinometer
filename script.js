@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 12,
+    PHASE: 13,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -228,6 +228,15 @@
         startSide: "left",
         initialLeftBob: -0.74,
         initialRightBob: 0.42,
+      },
+      {
+        stage: 6,
+        requiredAngleDeg: -17.0,
+        toleranceDeg: 2.5,
+        requiredPallet: "left",
+        startSide: "right",
+        initialLeftBob: -0.44,
+        initialRightBob: 0.80,
       },
     ]),
 
@@ -2769,6 +2778,12 @@
       drawLevel5Banner(ctx);
     }
 
+    // Phase 13: Level 6 two connected steep inclines & dual balancing sections
+    if (GAME_STATE.level === 6) {
+      drawLevel6Sections(ctx);
+      drawLevel6Banner(ctx);
+    }
+
     // Subtle gravity direction & 5-action shift flash ring inside watch
     drawGravityCompass(ctx);
 
@@ -4651,6 +4666,66 @@
     ctx.font = '600 10px "Consolas", monospace';
     ctx.fillText(
       `PALLET B · SHIFT IN ${grav.actionsRemaining} · DOCK LOAD TO COMPLETE`,
+      0,
+      9
+    );
+    ctx.restore();
+  }
+
+  function drawLevel6Sections(ctx) {
+    ctx.save();
+    // Two connected steep incline visual chevrons meeting at a central midpoint crest
+    const inclines = [
+      { x1: -180, y1: 128, x2: 0, y2: 72, label: "SEC A" },
+      { x1: 0, y1: 72, x2: 180, y2: 128, label: "SEC B" },
+    ];
+    for (let i = 0; i < inclines.length; i++) {
+      const seg = inclines[i];
+      ctx.strokeStyle = "rgba(242, 169, 59, 0.55)";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+      ctx.stroke();
+
+      ctx.fillStyle = "#f3d594";
+      ctx.font = '700 8px "Consolas", monospace';
+      ctx.textAlign = "center";
+      ctx.fillText(seg.label, (seg.x1 + seg.x2) * 0.5, (seg.y1 + seg.y2) * 0.5 - 10);
+    }
+    // Midpoint crest jewel marker
+    drawRubyBearing(ctx, 0, 72, 5.5);
+    ctx.restore();
+  }
+
+  function drawLevel6Banner(ctx) {
+    const load = GAME_STATE.load;
+    const sec = load.localX >= 0 ? "SECTION B" : "SECTION A";
+    const grav = GAME_STATE.gravity;
+
+    ctx.save();
+    ctx.translate(0, -288);
+    ctx.fillStyle = "rgba(12, 14, 19, 0.9)";
+    roundRectPath(ctx, -198, -23, 396, 46, 8);
+    ctx.fill();
+    ctx.strokeStyle = grav.actionsRemaining <= 2 ? "#ff7296" : "#f2a93b";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.fillStyle = "#f2a93b";
+    ctx.font = '700 9px "Consolas", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      `LEVEL 6 · DUAL INCLINE · ${sec} · REQ ${formatSignedAngle(GAME_STATE.watch.targetAngleDeg)}`,
+      0,
+      -8
+    );
+
+    ctx.fillStyle = "#f2ead8";
+    ctx.font = '600 10px "Consolas", monospace';
+    ctx.fillText(
+      `PALLET A · SHIFT IN ${grav.actionsRemaining} · ADJUST BETWEEN SECTIONS`,
       0,
       9
     );
