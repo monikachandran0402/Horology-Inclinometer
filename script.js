@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 9,
+    PHASE: 10,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -87,6 +87,16 @@
       BALANCED_TOL_DEG: 2.5,
       ADJUSTING_TOL_DEG: 12.0,
     }),
+
+    // Phase 10: Level 3 connected narrow brass staircase platforms (stepped elevations)
+    STAIRCASE_PLATFORMS: Object.freeze([
+      { id: "stair_1", x: -242, y: 222, w: 68, h: 11, step: 1 },
+      { id: "stair_2", x: -178, y: 186, w: 60, h: 11, step: 2 },
+      { id: "stair_3", x: -116, y: 150, w: 54, h: 11, step: 3 },
+      { id: "stair_4", x: 116, y: 150, w: 54, h: 11, step: 4 },
+      { id: "stair_5", x: 178, y: 186, w: 60, h: 11, step: 5 },
+      { id: "stair_6", x: 242, y: 222, w: 68, h: 11, step: 6 },
+    ]),
 
     // Phase 7: Moving mainspring coil mechanical obstacles (predictable patrol routes)
     MAINSPRING_COILS: Object.freeze([
@@ -460,7 +470,17 @@
         respawnTimer: 0,
       },
 
-      // Phase 7: Moving mainspring coil mechanical obstacles (predictable patrol routes)
+      // Phase 10: Level 3 connected narrow brass staircase platforms (stepped elevations)
+    STAIRCASE_PLATFORMS: Object.freeze([
+      { id: "stair_1", x: -242, y: 222, w: 68, h: 11, step: 1 },
+      { id: "stair_2", x: -178, y: 186, w: 60, h: 11, step: 2 },
+      { id: "stair_3", x: -116, y: 150, w: 54, h: 11, step: 3 },
+      { id: "stair_4", x: 116, y: 150, w: 54, h: 11, step: 4 },
+      { id: "stair_5", x: 178, y: 186, w: 60, h: 11, step: 5 },
+      { id: "stair_6", x: 242, y: 222, w: 68, h: 11, step: 6 },
+    ]),
+
+    // Phase 7: Moving mainspring coil mechanical obstacles (predictable patrol routes)
     MAINSPRING_COILS: Object.freeze([
       {
         id: "coil_left_shaft",
@@ -2710,6 +2730,14 @@
       drawLevel2Banner(ctx);
     }
 
+    // Phase 10: Level 3 brass staircase platforms, action counter & gravity warning
+    if (GAME_STATE.level >= 3) {
+      drawStaircasePlatforms(ctx);
+    }
+    if (GAME_STATE.level === 3) {
+      drawLevel3Banner(ctx);
+    }
+
     // Subtle gravity direction & 5-action shift flash ring inside watch
     drawGravityCompass(ctx);
 
@@ -4413,6 +4441,85 @@
       ctx.fill();
     }
 
+    ctx.restore();
+  }
+
+  function drawStaircasePlatforms(ctx) {
+    const stairs = CONFIG.STAIRCASE_PLATFORMS;
+    ctx.save();
+    for (let i = 0; i < stairs.length; i++) {
+      const st = stairs[i];
+      const hw = st.w * 0.5;
+      const hh = st.h * 0.5;
+
+      // Brass riser connector to next step on same side
+      if (i === 0 || i === 1 || i === 3 || i === 4) {
+        const next = stairs[i + 1];
+        ctx.strokeStyle = "rgba(182, 132, 56, 0.45)";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(st.x, st.y);
+        ctx.lineTo(next.x, next.y);
+        ctx.stroke();
+      }
+
+      // Narrow stepped brass tread
+      const g = ctx.createLinearGradient(st.x, st.y - hh, st.x, st.y + hh);
+      g.addColorStop(0, "#f5da9a");
+      g.addColorStop(0.5, "#b98434");
+      g.addColorStop(1, "#523611");
+      ctx.fillStyle = g;
+      roundRectPath(ctx, st.x - hw, st.y - hh, st.w, st.h, 3);
+      ctx.fill();
+      ctx.strokeStyle = "#2b1b08";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      // Top highlight rail
+      ctx.strokeStyle = "rgba(87, 196, 154, 0.65)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(st.x - hw + 4, st.y - hh + 1.5);
+      ctx.lineTo(st.x + hw - 4, st.y - hh + 1.5);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawLevel3Banner(ctx) {
+    const grav = GAME_STATE.gravity;
+    const isWarn = grav.actionsRemaining <= 2;
+    const pulse = 0.55 + Math.sin(GAME_STATE.elapsedTime * 7) * 0.45;
+    const accent = isWarn ? `rgba(255, 114, 150, ${0.7 + pulse * 0.3})` : "#f3d594";
+
+    ctx.save();
+    ctx.translate(0, -288);
+    ctx.fillStyle = "rgba(12, 14, 19, 0.88)";
+    roundRectPath(ctx, -190, -23, 380, 46, 8);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = isWarn ? 2.0 : 1.4;
+    ctx.stroke();
+
+    ctx.fillStyle = isWarn ? "#ff7296" : "#f3d594";
+    ctx.font = '700 9px "Consolas", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      isWarn
+        ? `⚠ GRAVITY WARNING · ${grav.actionsRemaining} ACTION${grav.actionsRemaining === 1 ? "" : "S"} TO 90° SHIFT`
+        : `LEVEL 3 · STAIRCASE · REQ ${formatSignedAngle(GAME_STATE.watch.targetAngleDeg)}`,
+      0,
+      -8
+    );
+
+    ctx.fillStyle = "#f2ead8";
+    ctx.font = '600 10px "Consolas", monospace';
+    ctx.fillText(
+      `ACTIONS: ${grav.actionsTaken}   ·   NEXT SHIFT: ${grav.actionsRemaining} LEFT`,
+      0,
+      9
+    );
     ctx.restore();
   }
 
