@@ -425,6 +425,116 @@ body {
   color: var(--muted);
 }
 
+/* Dual Plumb Bob Status Cards */
+.hud-bobs-section {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(208, 164, 88, 0.2);
+}
+
+.hud-bobs-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.hud-bob-card {
+  padding: 6px 7px;
+  border-radius: 6px;
+  background: rgba(8, 10, 14, 0.62);
+  border: 1px solid rgba(208, 164, 88, 0.24);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.hud-bob-card.is-active {
+  border-color: var(--brass-light);
+  box-shadow: 0 0 10px rgba(240, 207, 139, 0.28);
+}
+
+.hud-bob-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.hud-bob-name {
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.hud-bob-left {
+  color: #8cb4e8;
+}
+
+.hud-bob-right {
+  color: var(--brass-light);
+}
+
+.hud-bob-val {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--ivory);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-bob-track {
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+  border: 1px solid rgba(208, 164, 88, 0.18);
+}
+
+.hud-bob-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.08s linear;
+}
+
+.hud-bob-fill.is-left {
+  background: linear-gradient(90deg, #2d4c73 0%, #6d9ed8 100%);
+  box-shadow: 0 0 6px rgba(109, 158, 216, 0.45);
+  margin-left: auto;
+}
+
+.hud-bob-fill.is-right {
+  background: linear-gradient(90deg, var(--brass-dark) 0%, var(--brass-light) 100%);
+  box-shadow: 0 0 6px rgba(240, 207, 139, 0.42);
+}
+
+.hud-torque-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.hud-torque-val {
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--ivory);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-torque-val.is-balanced {
+  color: var(--emerald);
+}
+
+.hud-torque-val.is-adjusting {
+  color: var(--amber);
+}
+
+.hud-torque-val.is-unbalanced {
+  color: #ff7b9b;
+}
+
 /* Telemetry & Key Legend */
 .hud-telemetry {
   display: flex;

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   G0741: Horology Inclinometer — Phase 2 Movement & Solid Collision Engine
+   G0741: Horology Inclinometer — Phase 3 Dual Plumb Bob Balancing Mechanic
    HTML5 Canvas · Pure CSS · Vanilla JavaScript (Zero External Engines)
    --------------------------------------------------------------------------
    Sections:
@@ -8,9 +8,9 @@
      3. Cached DOM References
      4. Factories & Reset Lifecycle
      5. DPR-Aware Canvas Sizing & Coordinate Mapping
-     6. Input Controller (Keyboard + Pointer/Mouse)
-     7. Sub-Stepped Physics, Solid Collisions & Boundaries
-     8. Procedural Pocket Watch & Entity Renderer
+     6. Input Controller (Keyboard + Mouse Drag & Move)
+     7. Sub-Stepped Physics, Plumb Bob Torque Balance & Solid Collisions
+     8. Procedural Pocket Watch, Plumb Bobs & Entity Renderer
      9. Diffed HUD Synchronizer
     10. Main requestAnimationFrame Game Loop & Boot
    ========================================================================== */
@@ -23,7 +23,7 @@
      ------------------------------------------------------------------------ */
   const CONFIG = Object.freeze({
     TITLE: "G0741: Horology Inclinometer",
-    PHASE: 2,
+    PHASE: 3,
     MAX_DT: 0.05, // seconds — protects physics against tab switches
 
     // Virtual pocket-watch coordinate space (origin 0,0 = watch center)
@@ -63,6 +63,29 @@
       MOUSE_DEADZONE: 12,
       MOUSE_FULL_SPEED_DIST: 72,
       MOUSE_JUMP_THRESHOLD_Y: 24,
+    }),
+
+    // Phase 3 dual plumb bob & inclinometer torque balance constants
+    PLUMB_BOBS: Object.freeze({
+      RAIL_HALF_W: 90, // local X span along inclinometer beam (-90 .. +90)
+      RAIL_LOCAL_Y: 9, // pin seat just beneath the beam body
+      MIN_RATIO: 0.22,
+      MAX_RATIO: 1.0,
+      INITIAL_LEFT: -0.82,
+      INITIAL_RIGHT: 0.54, // starts gently left-heavy so player balances immediately
+      CORD_LEN: 56,
+      BOB_RADIUS: 13,
+      HIT_RADIUS: 27, // generous drag hit area around bob & carriage
+      ADJUST_SPEED: 0.85, // normalized arm fraction per second
+      TRIM_SPEED: 0.55, // synchronized Q/E trim speed
+      TORQUE_TO_DEG: 48,
+      PLAYER_TORQUE_FACTOR: 0.42,
+      SPRING_K: 18.0,
+      DAMPING: 5.8,
+      PENDULUM_K: 38.0,
+      PENDULUM_DAMP: 4.8,
+      BALANCED_TOL_DEG: 2.5,
+      ADJUSTING_TOL_DEG: 12.0,
     }),
 
     // Horological color palette
@@ -200,6 +223,13 @@
     hudTargetAngle: document.getElementById("hudTargetAngle"),
     hudTiltStatus: document.getElementById("hudTiltStatus"),
     hudLevelBubble: document.getElementById("hudLevelBubble"),
+    hudBobLeftCard: document.getElementById("hudBobLeftCard"),
+    hudBobLeftPos: document.getElementById("hudBobLeftPos"),
+    hudBobLeftFill: document.getElementById("hudBobLeftFill"),
+    hudBobRightCard: document.getElementById("hudBobRightCard"),
+    hudBobRightPos: document.getElementById("hudBobRightPos"),
+    hudBobRightFill: document.getElementById("hudBobRightFill"),
+    hudBalanceText: document.getElementById("hudBalanceText"),
     hudMode: document.getElementById("hudMode"),
     hudLoopDot: document.getElementById("hudLoopDot"),
     hudFps: document.getElementById("hudFps"),
@@ -228,8 +258,9 @@
   function createInitialState() {
     const platforms = buildPlatforms();
     const jewels = buildJewels();
+    const plumbBobs = buildPlumbBobs();
 
-    return {
+    const state = {
       // Top-level lifecycle state
       phase: CONFIG.PHASE,
       mode: "PLAYING", // 'READY' | 'PLAYING' | 'PAUSED' | 'COMPLETE'
@@ -255,7 +286,7 @@
         centerX: 0,
         centerY: 0,
         radius: CONFIG.WATCH.DIAL_RADIUS,
-        tiltAngleDeg: 0,
+        tiltAngleDeg: -13.4,
         tiltVelocityDeg: 0,
         targetAngleDeg: 0,
         manualTiltActive: false,
@@ -263,6 +294,18 @@
         secondHandAngle: 0,
         minuteHandAngle: -0.95,
         hourHandAngle: -2.15,
+      },
+
+      // Dual plumb bob balance telemetry
+      plumbBobs,
+      balance: {
+        netTorque: CONFIG.PLUMB_BOBS.INITIAL_LEFT + CONFIG.PLUMB_BOBS.INITIAL_RIGHT,
+        playerTorque: 0,
+        equilibriumDeg: -13.4,
+        percent: 55,
+        status: "UNBALANCED", // 'BALANCED' | 'ADJUSTING' | 'UNBALANCED'
+        holdTime: 0,
+        bonusTimer: 0,
       },
 
       // Viewport / DPR transform state (updated on resize)
@@ -285,6 +328,11 @@
         jumpBufferTimer: 0,
         tiltLeft: false,
         tiltRight: false,
+        bobLeftOut: false,
+        bobLeftIn: false,
+        bobRightIn: false,
+        bobRightOut: false,
+        draggingBobId: null,
         mouse: {
           active: false,
           down: false,
@@ -321,6 +369,78 @@
         lastContactNormal: { x: 0, y: -1 },
       },
     };
+
+    const beam = state.platforms.find((pl) => pl.id === "inclinometer_beam");
+    if (beam) {
+      beam.angle = degToRad(clamp(state.watch.tiltAngleDeg * 0.62, -26, 26));
+      syncPlumbBobGeometry(beam, state.plumbBobs);
+    }
+
+    return state;
+  }
+
+  function buildPlumbBobs() {
+    const cfg = CONFIG.PLUMB_BOBS;
+    return [
+      {
+        id: "left",
+        label: "L",
+        offset: cfg.INITIAL_LEFT, // [-1.0 .. -0.22]
+        prevOffset: cfg.INITIAL_LEFT,
+        minOffset: -cfg.MAX_RATIO,
+        maxOffset: -cfg.MIN_RATIO,
+        mass: 1.0,
+        cordLen: cfg.CORD_LEN,
+        radius: cfg.BOB_RADIUS,
+        swingAngle: 0,
+        swingVel: 0,
+        anchorX: 0,
+        anchorY: 0,
+        bobX: 0,
+        bobY: 0,
+        hovered: false,
+        dragging: false,
+      },
+      {
+        id: "right",
+        label: "R",
+        offset: cfg.INITIAL_RIGHT, // [+0.22 .. +1.0]
+        prevOffset: cfg.INITIAL_RIGHT,
+        minOffset: cfg.MIN_RATIO,
+        maxOffset: cfg.MAX_RATIO,
+        mass: 1.0,
+        cordLen: cfg.CORD_LEN,
+        radius: cfg.BOB_RADIUS,
+        swingAngle: 0,
+        swingVel: 0,
+        anchorX: 0,
+        anchorY: 0,
+        bobX: 0,
+        bobY: 0,
+        hovered: false,
+        dragging: false,
+      },
+    ];
+  }
+
+  /**
+   * Computes exact world-space coordinates for both sliding rail carriages
+   * and hanging plumb bob weights from the tilted inclinometer beam.
+   */
+  function syncPlumbBobGeometry(beam, bobs) {
+    const cfg = CONFIG.PLUMB_BOBS;
+    const cos = Math.cos(beam.angle);
+    const sin = Math.sin(beam.angle);
+
+    for (let i = 0; i < bobs.length; i++) {
+      const bob = bobs[i];
+      const lx = bob.offset * cfg.RAIL_HALF_W;
+      const ly = cfg.RAIL_LOCAL_Y;
+      bob.anchorX = beam.x + lx * cos - ly * sin;
+      bob.anchorY = beam.y + lx * sin + ly * cos;
+      bob.bobX = bob.anchorX + Math.sin(bob.swingAngle) * bob.cordLen;
+      bob.bobY = bob.anchorY + Math.cos(bob.swingAngle) * bob.cordLen;
+    }
   }
 
   /**
@@ -643,8 +763,59 @@
     inp.jumpBufferTimer = 0;
     inp.tiltLeft = false;
     inp.tiltRight = false;
+    inp.bobLeftOut = false;
+    inp.bobLeftIn = false;
+    inp.bobRightIn = false;
+    inp.bobRightOut = false;
+    inp.draggingBobId = null;
+    for (let i = 0; i < GAME_STATE.plumbBobs.length; i++) {
+      GAME_STATE.plumbBobs[i].dragging = false;
+      GAME_STATE.plumbBobs[i].hovered = false;
+    }
     inp.mouse.down = false;
     inp.mouse.pointerId = null;
+    updateCanvasCursor();
+  }
+
+  function updateCanvasCursor() {
+    if (!DOM.canvas.style) return;
+    if (GAME_STATE.input.draggingBobId) {
+      DOM.canvas.style.cursor = "grabbing";
+    } else if (GAME_STATE.plumbBobs.some((b) => b.hovered)) {
+      DOM.canvas.style.cursor = "grab";
+    } else {
+      DOM.canvas.style.cursor = "crosshair";
+    }
+  }
+
+  function hitTestPlumbBob(worldX, worldY) {
+    const hitR = CONFIG.PLUMB_BOBS.HIT_RADIUS;
+    let bestId = null;
+    let bestDist = hitR;
+
+    for (let i = 0; i < GAME_STATE.plumbBobs.length; i++) {
+      const bob = GAME_STATE.plumbBobs[i];
+      const dBob = Math.hypot(worldX - bob.bobX, worldY - bob.bobY);
+      const dAnchor = Math.hypot(worldX - bob.anchorX, worldY - bob.anchorY);
+      const d = Math.min(dBob, dAnchor);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestId = bob.id;
+      }
+    }
+    return bestId;
+  }
+
+  function setBobOffsetFromWorld(bob, worldX, worldY) {
+    const beam = GAME_STATE.platforms.find((pl) => pl.id === "inclinometer_beam");
+    if (!beam) return;
+    const cfg = CONFIG.PLUMB_BOBS;
+    const cos = Math.cos(beam.angle);
+    const sin = Math.sin(beam.angle);
+    // Align the hanging bob straight beneath the cursor X without vertical-offset parallax
+    const localX = (worldX - beam.x + cfg.RAIL_LOCAL_Y * sin) / Math.max(0.4, cos);
+    const ratio = localX / cfg.RAIL_HALF_W;
+    bob.offset = clamp(ratio, bob.minOffset, bob.maxOffset);
   }
 
   function syncPauseOverlay() {
@@ -728,6 +899,10 @@
     if (code === "ArrowDown" || code === "KeyS") GAME_STATE.input.down = true;
     if (code === "KeyQ") GAME_STATE.input.tiltLeft = true;
     if (code === "KeyE") GAME_STATE.input.tiltRight = true;
+    if (code === "KeyZ") GAME_STATE.input.bobLeftOut = true;
+    if (code === "KeyX") GAME_STATE.input.bobLeftIn = true;
+    if (code === "KeyC") GAME_STATE.input.bobRightIn = true;
+    if (code === "KeyV") GAME_STATE.input.bobRightOut = true;
     if (code === "ArrowUp" || code === "KeyW" || code === "Space") {
       if (!event.repeat) {
         GAME_STATE.input.jumpBufferTimer = CONFIG.PHYSICS.JUMP_BUFFER_TIME;
@@ -743,6 +918,10 @@
     if (code === "ArrowDown" || code === "KeyS") GAME_STATE.input.down = false;
     if (code === "KeyQ") GAME_STATE.input.tiltLeft = false;
     if (code === "KeyE") GAME_STATE.input.tiltRight = false;
+    if (code === "KeyZ") GAME_STATE.input.bobLeftOut = false;
+    if (code === "KeyX") GAME_STATE.input.bobLeftIn = false;
+    if (code === "KeyC") GAME_STATE.input.bobRightIn = false;
+    if (code === "KeyV") GAME_STATE.input.bobRightOut = false;
     if (code === "ArrowUp" || code === "KeyW" || code === "Space") {
       GAME_STATE.input.jump = false;
       GAME_STATE.input.jumpJustReleased = true;
@@ -765,6 +944,28 @@
     }
 
     if (event.button !== 0 && event.pointerType === "mouse") return;
+
+    // Prioritize direct plumb bob drag-and-drop before player movement steering
+    const hitBobId = hitTestPlumbBob(pos.x, pos.y);
+    if (hitBobId) {
+      GAME_STATE.input.draggingBobId = hitBobId;
+      mouse.down = true;
+      mouse.pointerId = event.pointerId;
+      for (let i = 0; i < GAME_STATE.plumbBobs.length; i++) {
+        const bob = GAME_STATE.plumbBobs[i];
+        bob.dragging = bob.id === hitBobId;
+        if (bob.dragging) setBobOffsetFromWorld(bob, pos.x, pos.y);
+      }
+      if (DOM.canvas.setPointerCapture) {
+        try {
+          DOM.canvas.setPointerCapture(event.pointerId);
+        } catch (_) {
+          // Ignore capture errors on synthetic events
+        }
+      }
+      updateCanvasCursor();
+      return;
+    }
 
     mouse.down = true;
     mouse.pointerId = event.pointerId;
@@ -790,6 +991,20 @@
     mouse.active = true;
     mouse.worldX = pos.x;
     mouse.worldY = pos.y;
+
+    const dragId = GAME_STATE.input.draggingBobId;
+    if (dragId) {
+      const bob = GAME_STATE.plumbBobs.find((b) => b.id === dragId);
+      if (bob) setBobOffsetFromWorld(bob, pos.x, pos.y);
+      return;
+    }
+
+    // Update hover highlight for both plumb bobs
+    const hoverId = hitTestPlumbBob(pos.x, pos.y);
+    for (let i = 0; i < GAME_STATE.plumbBobs.length; i++) {
+      GAME_STATE.plumbBobs[i].hovered = GAME_STATE.plumbBobs[i].id === hoverId;
+    }
+    updateCanvasCursor();
   }
 
   function handlePointerUp(event) {
@@ -802,7 +1017,13 @@
     if (mouse.pointerId === null || event.pointerId === mouse.pointerId) {
       mouse.down = false;
       mouse.pointerId = null;
-      if (GAME_STATE.input.jump) {
+      if (GAME_STATE.input.draggingBobId) {
+        GAME_STATE.input.draggingBobId = null;
+        for (let i = 0; i < GAME_STATE.plumbBobs.length; i++) {
+          GAME_STATE.plumbBobs[i].dragging = false;
+        }
+        updateCanvasCursor();
+      } else if (GAME_STATE.input.jump) {
         GAME_STATE.input.jump = false;
         GAME_STATE.input.jumpJustReleased = true;
       }
@@ -813,6 +1034,10 @@
     const mouse = GAME_STATE.input.mouse;
     if (!mouse.down) {
       mouse.active = false;
+      for (let i = 0; i < GAME_STATE.plumbBobs.length; i++) {
+        GAME_STATE.plumbBobs[i].hovered = false;
+      }
+      updateCanvasCursor();
     }
   }
 
@@ -864,47 +1089,123 @@
 
   function updateWatchMechanics(dt) {
     const watch = GAME_STATE.watch;
-    const tiltInput = (GAME_STATE.input.tiltRight ? 1 : 0) - (GAME_STATE.input.tiltLeft ? 1 : 0);
+    const input = GAME_STATE.input;
+    const cfg = CONFIG.PLUMB_BOBS;
+    const bobL = GAME_STATE.plumbBobs[0];
+    const bobR = GAME_STATE.plumbBobs[1];
 
-    watch.manualTiltActive = tiltInput !== 0;
+    // 1. Save previous bob offsets for pendulum inertia impulse
+    bobL.prevOffset = bobL.offset;
+    bobR.prevOffset = bobR.offset;
 
-    if (watch.manualTiltActive) {
-      const nextAngle = watch.tiltAngleDeg + tiltInput * CONFIG.WATCH.TILT_SPEED_DEG * dt;
-      watch.tiltVelocityDeg = tiltInput * CONFIG.WATCH.TILT_SPEED_DEG;
-      watch.tiltAngleDeg = clamp(nextAngle, -CONFIG.WATCH.MAX_TILT_DEG, CONFIG.WATCH.MAX_TILT_DEG);
-    } else {
-      // Gentle mechanical self-leveling with faint living pendulum sway
-      const idleTarget =
-        Math.sin(GAME_STATE.elapsedTime * CONFIG.WATCH.IDLE_SWAY_SPEED) *
-        CONFIG.WATCH.IDLE_SWAY_DEG;
-      const diff = idleTarget - watch.tiltAngleDeg;
-      const step = diff * Math.min(1, CONFIG.WATCH.TILT_RETURN_RATE * dt);
-      watch.tiltVelocityDeg = dt > 0 ? step / dt : 0;
-      watch.tiltAngleDeg += step;
+    // 2. Keyboard adjustment of individual plumb bobs (Z/X for Left, C/V for Right)
+    const leftDir = (input.bobLeftIn ? 1 : 0) - (input.bobLeftOut ? 1 : 0);
+    const rightDir = (input.bobRightOut ? 1 : 0) - (input.bobRightIn ? 1 : 0);
+    if (leftDir !== 0 && !bobL.dragging) {
+      bobL.offset = clamp(bobL.offset + leftDir * cfg.ADJUST_SPEED * dt, bobL.minOffset, bobL.maxOffset);
     }
+    if (rightDir !== 0 && !bobR.dragging) {
+      bobR.offset = clamp(bobR.offset + rightDir * cfg.ADJUST_SPEED * dt, bobR.minOffset, bobR.maxOffset);
+    }
+
+    // 3. Synchronized dual-bob trim via Q/E (shifts both bobs in tandem)
+    const trimDir = (input.tiltRight ? 1 : 0) - (input.tiltLeft ? 1 : 0);
+    watch.manualTiltActive = trimDir !== 0 || leftDir !== 0 || rightDir !== 0 || Boolean(input.draggingBobId);
+    if (trimDir !== 0) {
+      if (!bobL.dragging) {
+        bobL.offset = clamp(bobL.offset + trimDir * cfg.TRIM_SPEED * dt, bobL.minOffset, bobL.maxOffset);
+      }
+      if (!bobR.dragging) {
+        bobR.offset = clamp(bobR.offset + trimDir * cfg.TRIM_SPEED * dt, bobR.minOffset, bobR.maxOffset);
+      }
+    }
+
+    // 4. Compute real torque equilibrium from both plumb bobs + player weight on beam
+    const p = GAME_STATE.player;
+    let playerTorque = 0;
+    if (p.grounded && p.standingPlatformId === "inclinometer_beam") {
+      playerTorque = clamp(p.x / cfg.RAIL_HALF_W, -1, 1) * cfg.PLAYER_TORQUE_FACTOR;
+    }
+
+    const bobTorque = bobL.offset * bobL.mass + bobR.offset * bobR.mass;
+    const netTorque = bobTorque + playerTorque;
+    const swayDeg =
+      Math.sin(GAME_STATE.elapsedTime * CONFIG.WATCH.IDLE_SWAY_SPEED) *
+      CONFIG.WATCH.IDLE_SWAY_DEG *
+      0.6;
+    const eqDeg = clamp(netTorque * cfg.TORQUE_TO_DEG + swayDeg, -CONFIG.WATCH.MAX_TILT_DEG, CONFIG.WATCH.MAX_TILT_DEG);
+
+    // 5. Weighted spring-damper rotation for authentic brass inclinometer feel
+    const prevAngleDeg = watch.tiltAngleDeg;
+    const angularAccel = (eqDeg - watch.tiltAngleDeg) * cfg.SPRING_K - watch.tiltVelocityDeg * cfg.DAMPING;
+    watch.tiltVelocityDeg += angularAccel * dt;
+    watch.tiltAngleDeg = clamp(watch.tiltAngleDeg + watch.tiltVelocityDeg * dt, -CONFIG.WATCH.MAX_TILT_DEG, CONFIG.WATCH.MAX_TILT_DEG);
+    const beamAngVelRad = degToRad(((watch.tiltAngleDeg - prevAngleDeg) * 0.62) / Math.max(dt, 1e-4));
 
     // Balance wheel oscillation (classic ~2 Hz horology tick rhythm)
     watch.balancePhase = Math.sin(GAME_STATE.elapsedTime * 4.2) * 0.62;
 
     // Subtle real-time sweep hands in the background dial
     watch.secondHandAngle = (GAME_STATE.elapsedTime * (Math.PI * 2)) / 60 - Math.PI * 0.5;
-    watch.minuteHandAngle = -0.95 + (GAME_STATE.elapsedTime * 0.004);
-    watch.hourHandAngle = -2.15 + (GAME_STATE.elapsedTime * 0.0005);
+    watch.minuteHandAngle = -0.95 + GAME_STATE.elapsedTime * 0.004;
+    watch.hourHandAngle = -2.15 + GAME_STATE.elapsedTime * 0.0005;
 
-    // Sync the central pivoted inclinometer platform angle with watch tilt
+    // 6. Sync central pivoted inclinometer beam & animate damped plumb bob pendulums
     const clampedBeamRad = degToRad(clamp(watch.tiltAngleDeg * 0.62, -26, 26));
+    let beam = null;
     for (let i = 0; i < GAME_STATE.platforms.length; i++) {
-      const p = GAME_STATE.platforms[i];
-      if (p.pivot) {
-        p.angle = clampedBeamRad;
+      const pl = GAME_STATE.platforms[i];
+      if (pl.pivot) {
+        pl.angle = clampedBeamRad;
+        beam = pl;
       }
-      p.highlight = Math.max(0, p.highlight - dt * 2.5);
+      pl.highlight = Math.max(0, pl.highlight - dt * 2.5);
     }
 
-    // Mainspring integrity slowly dips only when tilted past 28° and recovers when level
+    for (let i = 0; i < GAME_STATE.plumbBobs.length; i++) {
+      const bob = GAME_STATE.plumbBobs[i];
+      const carriageVelX = ((bob.offset - bob.prevOffset) * cfg.RAIL_HALF_W) / Math.max(dt, 1e-4);
+      const targetSwing = clamp(-carriageVelX * 0.0018 - beamAngVelRad * 0.09, -0.44, 0.44);
+      const pAccel = (targetSwing - bob.swingAngle) * cfg.PENDULUM_K - bob.swingVel * cfg.PENDULUM_DAMP;
+      bob.swingVel += pAccel * dt;
+      bob.swingAngle = clamp(bob.swingAngle + bob.swingVel * dt, -0.5, 0.5);
+    }
+
+    if (beam) {
+      syncPlumbBobGeometry(beam, GAME_STATE.plumbBobs);
+    }
+
+    // 7. Compute live balance telemetry & reward holding equilibrium
+    const diffDeg = Math.abs(watch.tiltAngleDeg - watch.targetAngleDeg);
+    const bal = GAME_STATE.balance;
+    bal.netTorque = netTorque;
+    bal.playerTorque = playerTorque;
+    bal.equilibriumDeg = eqDeg;
+    bal.percent = Math.round(clamp(100 - (diffDeg / 30) * 100, 0, 100));
+
+    if (diffDeg <= cfg.BALANCED_TOL_DEG) {
+      bal.status = "BALANCED";
+      bal.holdTime += dt;
+      bal.bonusTimer += dt;
+      if (bal.bonusTimer >= 1.25) {
+        bal.bonusTimer -= 1.25;
+        GAME_STATE.score += 50;
+        spawnSparkBurst(0, 2, CONFIG.PALETTE.emerald, 6);
+      }
+    } else if (diffDeg <= cfg.ADJUSTING_TOL_DEG) {
+      bal.status = "ADJUSTING";
+      bal.holdTime = 0;
+      bal.bonusTimer = 0;
+    } else {
+      bal.status = "UNBALANCED";
+      bal.holdTime = 0;
+      bal.bonusTimer = 0;
+    }
+
+    // Mainspring integrity slowly dips when heavily tilted and recovers when balanced
     const absTilt = Math.abs(watch.tiltAngleDeg);
-    if (absTilt > 28) {
-      GAME_STATE.integrity = Math.max(12, GAME_STATE.integrity - (absTilt - 28) * 0.45 * dt);
+    if (absTilt > 24) {
+      GAME_STATE.integrity = Math.max(12, GAME_STATE.integrity - (absTilt - 24) * 0.45 * dt);
     } else {
       GAME_STATE.integrity = Math.min(100, GAME_STATE.integrity + 8 * dt);
     }
@@ -931,7 +1232,7 @@
     const kbMove = (input.right ? 1 : 0) - (input.left ? 1 : 0);
     let moveIntent = kbMove;
 
-    if (kbMove === 0 && input.mouse.down) {
+    if (kbMove === 0 && input.mouse.down && !input.draggingBobId) {
       const dx = input.mouse.worldX - p.x;
       if (Math.abs(dx) > phys.MOUSE_DEADZONE) {
         const mag = Math.min(1, (Math.abs(dx) - phys.MOUSE_DEADZONE) / phys.MOUSE_FULL_SPEED_DIST);
@@ -1263,9 +1564,9 @@
         const nx = c.x / dist;
         const ny = c.y / dist;
 
-        // While grounded along the lower bowl / deck, stop horizontally at the
-        // curved rim instead of pushing the player upward up the wall
-        if (isGrounded && ny > 0.35 && Math.abs(c.y) < maxDist) {
+        // Along the lower curved wall (walking or falling), stop horizontally at the
+        // inner brass rim instead of letting horizontal input ride upward up the curve
+        if ((isGrounded || p.vy >= -40) && ny > 0.2 && Math.abs(c.y) < maxDist) {
           const maxChordX = Math.sqrt(maxDist * maxDist - c.y * c.y);
           p.x = Math.sign(c.x) * maxChordX;
           if (Math.sign(p.vx) === Math.sign(c.x)) p.vx = 0;
@@ -1416,6 +1717,9 @@
 
     // Playable platforms
     drawPlatforms(ctx);
+
+    // Dual movable plumb bobs suspended from the central inclinometer beam
+    drawPlumbBobs(ctx);
 
     // Ruby jewel markers
     drawJewels(ctx);
@@ -2071,13 +2375,34 @@
         drawScrew(ctx, -hw * 0.5, 0, 3.2, 0.9, "brass");
         drawScrew(ctx, hw * 0.5, 0, 3.2, 2.2, "brass");
       } else if (pl.style === "pivot") {
+        // Engraved brass rail track for the two sliding plumb bob carriages
+        const railHalf = CONFIG.PLUMB_BOBS.RAIL_HALF_W;
+        ctx.fillStyle = "#22170a";
+        roundRectPath(ctx, -railHalf - 2, hh - 4.5, (railHalf + 2) * 2, 5, 2.5);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(243, 213, 148, 0.32)";
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+
+        // Subtle emerald equilibrium halo on the fulcrum when balanced
+        if (GAME_STATE.balance.status === "BALANCED") {
+          const haloPulse = 0.55 + Math.sin(GAME_STATE.elapsedTime * 5) * 0.25;
+          const halo = ctx.createRadialGradient(0, 0, 6, 0, 0, 30);
+          halo.addColorStop(0, `rgba(87, 196, 154, ${0.42 * haloPulse})`);
+          halo.addColorStop(1, "rgba(87, 196, 154, 0)");
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(0, 0, 30, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
         // Central inclinometer fulcrum ring + ruby bearing
         ctx.beginPath();
         ctx.arc(0, 0, 12, 0, Math.PI * 2);
         ctx.fillStyle = "#5c3d13";
         ctx.fill();
-        ctx.strokeStyle = "#f2d593";
-        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = GAME_STATE.balance.status === "BALANCED" ? "#57c49a" : "#f2d593";
+        ctx.lineWidth = 2;
         ctx.stroke();
         drawRubyBearing(ctx, 0, 0, 6);
 
@@ -2468,9 +2793,173 @@
     ctx.restore();
   }
 
+  function drawPlumbBobs(ctx) {
+    const beam = GAME_STATE.platforms.find((pl) => pl.id === "inclinometer_beam");
+    if (!beam) return;
+
+    const cfg = CONFIG.PLUMB_BOBS;
+    const isBalanced = GAME_STATE.balance.status === "BALANCED";
+
+    // Highlight active rail slide span whenever a bob is hovered or dragged
+    const activeBob = GAME_STATE.plumbBobs.find((b) => b.dragging || b.hovered);
+    if (activeBob) {
+      ctx.save();
+      ctx.translate(beam.x, beam.y);
+      ctx.rotate(beam.angle);
+      const x1 = activeBob.minOffset * cfg.RAIL_HALF_W;
+      const x2 = activeBob.maxOffset * cfg.RAIL_HALF_W;
+      ctx.strokeStyle = activeBob.id === "left" ? "rgba(109, 158, 216, 0.72)" : "rgba(243, 213, 148, 0.78)";
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(x1, cfg.RAIL_LOCAL_Y);
+      ctx.lineTo(x2, cfg.RAIL_LOCAL_Y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (let i = 0; i < GAME_STATE.plumbBobs.length; i++) {
+      const bob = GAME_STATE.plumbBobs[i];
+      const isLeft = bob.id === "left";
+      const accent = isLeft ? "#6d9ed8" : "#f3d594";
+
+      // 1. Sliding rail carriage pin mounted under the inclinometer beam
+      ctx.save();
+      ctx.translate(bob.anchorX, bob.anchorY);
+      ctx.rotate(beam.angle);
+      ctx.fillStyle = "#3a2810";
+      roundRectPath(ctx, -6.5, -5.5, 13, 10, 3);
+      ctx.fill();
+      ctx.strokeStyle = bob.dragging || bob.hovered ? accent : "#e6c373";
+      ctx.lineWidth = bob.dragging ? 2 : 1.3;
+      ctx.stroke();
+      // Tiny pin center jewel
+      ctx.fillStyle = isBalanced ? "#57c49a" : accent;
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // 2. Fine articulated brass suspension rod / beaded chain
+      ctx.save();
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.5)";
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(bob.anchorX + 1.5, bob.anchorY + 4);
+      ctx.lineTo(bob.bobX + 1.5, bob.bobY);
+      ctx.stroke();
+
+      ctx.strokeStyle = bob.dragging ? "#fff0c4" : "#d9ae5e";
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.moveTo(bob.anchorX, bob.anchorY + 4);
+      ctx.lineTo(bob.bobX, bob.bobY);
+      ctx.stroke();
+
+      // Small decorative brass chain beads along the cord
+      ctx.fillStyle = "#f2d694";
+      for (let t = 0.25; t <= 0.72; t += 0.23) {
+        const bx = bob.anchorX + (bob.bobX - bob.anchorX) * t;
+        const by = bob.anchorY + 4 + (bob.bobY - bob.anchorY - 4) * t;
+        ctx.beginPath();
+        ctx.arc(bx, by, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // 3. Detailed teardrop horological plumb bob weight
+      ctx.save();
+      ctx.translate(bob.bobX, bob.bobY);
+      ctx.rotate(-bob.swingAngle * 0.85);
+
+      // Interactive hover / drag ring or balanced emerald glow
+      if (bob.dragging || bob.hovered) {
+        ctx.strokeStyle = bob.dragging ? "#fff3cc" : accent;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 2, bob.radius + 7, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (isBalanced) {
+        ctx.strokeStyle = "rgba(87, 196, 154, 0.42)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(0, 2, bob.radius + 5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Grounded drop shadow
+      ctx.shadowColor = "rgba(0, 0, 0, 0.62)";
+      ctx.shadowBlur = 10;
+      ctx.shadowOffsetX = 2;
+      ctx.shadowOffsetY = 5;
+
+      // Teardrop / lathe-turned brass plumb profile
+      const grad = ctx.createLinearGradient(-bob.radius, 0, bob.radius, 0);
+      if (isLeft) {
+        grad.addColorStop(0, "#1d2d42");
+        grad.addColorStop(0.32, "#7aaae3");
+        grad.addColorStop(0.62, "#35537a");
+        grad.addColorStop(1, "#142030");
+      } else {
+        grad.addColorStop(0, "#5c3c13");
+        grad.addColorStop(0.32, "#fae0a4");
+        grad.addColorStop(0.62, "#be8c3d");
+        grad.addColorStop(1, "#442c0d");
+      }
+
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(0, -13);
+      ctx.quadraticCurveTo(13, -7, 12.5, 4);
+      ctx.quadraticCurveTo(11.5, 11, 0, 23); // pointed brass plumb tip
+      ctx.quadraticCurveTo(-11.5, 11, -12.5, 4);
+      ctx.quadraticCurveTo(-13, -7, 0, -13);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.shadowColor = "transparent";
+      ctx.strokeStyle = "#221608";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Machined equatorial collar ring
+      ctx.fillStyle = isLeft ? "#e6c174" : "#3a260d";
+      ctx.fillRect(-12, 0.5, 24, 4.2);
+      ctx.strokeStyle = isLeft ? "#5c3d12" : "#f3d594";
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(-12, 0.5, 24, 4.2);
+
+      // Top hanging eyelet cap
+      ctx.fillStyle = "#f2d593";
+      ctx.beginPath();
+      ctx.arc(0, -12.5, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#2b1b08";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Crisp engraved L / R identifier on bob body
+      ctx.fillStyle = isLeft ? "#eaf2ff" : "#1c1206";
+      ctx.font = '700 8px "Consolas", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(bob.label, 0, -5);
+
+      // Fine vertical centerline glint on tip
+      ctx.strokeStyle = "rgba(255, 248, 224, 0.45)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(-2.5, 7);
+      ctx.lineTo(0, 20);
+      ctx.stroke();
+
+      ctx.restore();
+    }
+  }
+
   function drawPointerReticle(ctx) {
     const mouse = GAME_STATE.input.mouse;
-    if (!mouse.down || GAME_STATE.mode === "PAUSED") return;
+    if (!mouse.down || GAME_STATE.input.draggingBobId || GAME_STATE.mode === "PAUSED") return;
 
     const p = GAME_STATE.player;
     ctx.save();
@@ -2734,14 +3223,62 @@
       DOM.hudLevelBubble.style.left = bubbleStr;
     }
 
-    const absAngle = Math.abs(angle);
-    const statusText = absAngle < 2.5 ? "LEVEL" : absAngle < 24 ? "TILTED" : "STEEP";
+    const bal = GAME_STATE.balance;
+    const statusText = bal.status;
     if (HUD_CACHE.tiltStatus !== statusText) {
       HUD_CACHE.tiltStatus = statusText;
       DOM.hudTiltStatus.textContent = statusText;
-      DOM.hudTiltStatus.classList.toggle("is-level", statusText === "LEVEL");
-      DOM.hudTiltStatus.classList.toggle("is-tilted", statusText === "TILTED");
-      DOM.hudTiltStatus.classList.toggle("is-steep", statusText === "STEEP");
+      DOM.hudTiltStatus.classList.toggle("is-level", statusText === "BALANCED");
+      DOM.hudTiltStatus.classList.toggle("is-tilted", statusText === "ADJUSTING");
+      DOM.hudTiltStatus.classList.toggle("is-steep", statusText === "UNBALANCED");
+    }
+
+    // Dual plumb bob positions & balance status
+    const bobL = GAME_STATE.plumbBobs[0];
+    const bobR = GAME_STATE.plumbBobs[1];
+    const leftPct = Math.round(Math.abs(bobL.offset) * 100);
+    const rightPct = Math.round(Math.abs(bobR.offset) * 100);
+    setTextIfChanged("bobLPos", DOM.hudBobLeftPos, `-${leftPct}%`);
+    setTextIfChanged("bobRPos", DOM.hudBobRightPos, `+${rightPct}%`);
+
+    const span = CONFIG.PLUMB_BOBS.MAX_RATIO - CONFIG.PLUMB_BOBS.MIN_RATIO;
+    const leftFill = `${(((Math.abs(bobL.offset) - CONFIG.PLUMB_BOBS.MIN_RATIO) / span) * 100).toFixed(1)}%`;
+    const rightFill = `${(((Math.abs(bobR.offset) - CONFIG.PLUMB_BOBS.MIN_RATIO) / span) * 100).toFixed(1)}%`;
+    if (HUD_CACHE.bobLFill !== leftFill) {
+      HUD_CACHE.bobLFill = leftFill;
+      DOM.hudBobLeftFill.style.width = leftFill;
+    }
+    if (HUD_CACHE.bobRFill !== rightFill) {
+      HUD_CACHE.bobRFill = rightFill;
+      DOM.hudBobRightFill.style.width = rightFill;
+    }
+
+    const leftActive = bobL.dragging || bobL.hovered || GAME_STATE.input.bobLeftOut || GAME_STATE.input.bobLeftIn;
+    const rightActive = bobR.dragging || bobR.hovered || GAME_STATE.input.bobRightIn || GAME_STATE.input.bobRightOut;
+    if (HUD_CACHE.bobLActive !== leftActive) {
+      HUD_CACHE.bobLActive = leftActive;
+      DOM.hudBobLeftCard.classList.toggle("is-active", leftActive);
+    }
+    if (HUD_CACHE.bobRActive !== rightActive) {
+      HUD_CACHE.bobRActive = rightActive;
+      DOM.hudBobRightCard.classList.toggle("is-active", rightActive);
+    }
+
+    const net = bal.netTorque;
+    const torqueSign = net >= 0 ? "+" : "-";
+    const leanLabel =
+      bal.status === "BALANCED"
+        ? "EQUILIBRIUM"
+        : net < 0
+          ? "LEFT HEAVY"
+          : "RIGHT HEAVY";
+    const balanceLine = `Δ ${torqueSign}${Math.abs(net).toFixed(2)} · ${leanLabel}`;
+    setTextIfChanged("balanceText", DOM.hudBalanceText, balanceLine);
+    if (HUD_CACHE.balanceClass !== bal.status) {
+      HUD_CACHE.balanceClass = bal.status;
+      DOM.hudBalanceText.classList.toggle("is-balanced", bal.status === "BALANCED");
+      DOM.hudBalanceText.classList.toggle("is-adjusting", bal.status === "ADJUSTING");
+      DOM.hudBalanceText.classList.toggle("is-unbalanced", bal.status === "UNBALANCED");
     }
 
     // Telemetry strip
